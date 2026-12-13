@@ -1,0 +1,42 @@
+### 1. Check local backend & Colab connection status
+GET http://localhost:8000/api/health
+
+### 2. Upload JD and Resume (text)
+POST http://localhost:8000/api/sessions/upload
+Content-Type: multipart/form-data; boundary=boundary
+
+--boundary
+Content-Disposition: form-data; name="candidate_name"
+
+Alex Rivera
+--boundary
+Content-Disposition: form-data; name="jd_text"
+
+Senior Backend Engineer: Python, FastAPI, SQLite/PostgreSQL, system design.
+--boundary
+Content-Disposition: form-data; name="resume_text"
+
+Alex Rivera - 5 years building FastAPI services, REST APIs, and distributed queues.
+--boundary--
+
+### 3. Run candidate analysis via Colab (replace {session_id})
+POST http://localhost:8000/api/sessions/{session_id}/analyze
+
+### 4. Generate next interview question via Colab
+POST http://localhost:8000/api/sessions/{session_id}/question
+
+### 5. Submit an answer for evaluation via Colab
+POST http://localhost:8000/api/sessions/{session_id}/answer
+Content-Type: application/json
+
+{
+  "question": "How do you structure a FastAPI service for scale?",
+  "topic": "API Design",
+  "answer_text": "I separate routing, Pydantic schemas, service clients, and database persistence, and use async I/O for external calls."
+}
+
+### 6. Generate final interview report via Colab
+POST http://localhost:8000/api/sessions/{session_id}/report
+
+### 7. Fetch full session & report from SQLite
+GET http://localhost:8000/api/sessions/{session_id}
