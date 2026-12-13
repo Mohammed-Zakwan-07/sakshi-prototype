@@ -1,3 +1,6 @@
+import json
+import logging
+import sqlite3
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -12,7 +15,9 @@ if str(BACKEND_DIR) not in sys.path:
 
 import main  # noqa: E402
 from database import Database  # noqa: E402
-from services.colab_client import ColabClient  # noqa: E402
+from schemas.interview import AssessmentQuestion, CodeExecutionResult, CodingTestCase  # noqa: E402
+from services.colab_client import ColabClient, ColabConnectionError  # noqa: E402
+from services.evaluators import evaluate_coding  # noqa: E402
 
 
 def _make_pdf_bytes(text: str) -> bytes:
@@ -184,3 +189,635 @@ def test_full_mocked_interview_flow(client, monkeypatch):
     final_session = client.get(f"/api/sessions/{sid}").json()
     assert final_session["status"] == "completed"
     assert len(final_session["turns"]) == 1
+
+
+def test_structured_plan_rejects_invalid_model_json_without_fallback(client, monkeypatch):
+    mock_client = ColabClient(base_url="https://example.ngrok-free.app", api_key="test-key")
+    # Invalid question (missing required 'question' field)
+    mock_client.generate_assessment_question = AsyncMock(return_value={"topic": "Broken"})
+    monkeypatch.setattr(main, "colab_client", mock_client)
+
+    upload = client.post(
+        "/api/sessions/upload",
+        data={"candidate_name": "Dana", "jd_text": "Backend Engineer", "resume_text": "Python dev"},
+    )
+    sid = upload.json()["id"]
+
+    plan_resp = client.post(f"/api/sessions/{sid}/plan")
+    assert plan_resp.status_code == 502
+    assert "No fallback question was fabricated" in plan_resp.json()["detail"]
+
+
+def test_full_structured_multimodal_workflow(client, monkeypatch):
+    mock_client = ColabClient(base_url="https://example.ngrok-free.app", api_key="test-key")
+    mock_client.analyze_candidate = AsyncMock(
+        return_value={
+            "match_score": 85,
+            "summary": "Good match.",
+            "strengths": ["Python", "Compilers"],
+            "gaps": ["Go"],
+            "recommended_topics": ["Algorithms", "Compiler Architecture"],
+            "initial_question": "",
+        }
+    )
+
+    async def fake_generate_q(jd_text, resume_text, skills, assessment_type, difficulty, existing_questions):
+        if assessment_type == "coding":
+            return {
+                "question": "Implement binary search in Python.",
+                "topic": "Algorithms",
+                "difficulty": "medium",
+                "time_limit_seconds": 900,
+                "function_name": "binary_search",
+                "starter_code": "def binary_search(nums, target):\n    pass\n",
+                "test_cases": [
+                    {"input": "[[1,2,3,4], 3]", "expected_output": "2", "description": "Found", "is_hidden": False},
+                    {"input": "[[1,2,3], 9]", "expected_output": "-1", "description": "Missing", "is_hidden": True},
+                ],
+                "rubric": [],
+            }
+        if assessment_type == "hr_behavioral":
+            return {
+                "question": "Describe a difficult engineering disagreement you resolved.",
+                "topic": "Teamwork",
+                "difficulty": "medium",
+                "time_limit_seconds": 300,
+                "rubric": [],
+            }
+        if assessment_type == "architecture":
+            return {
+                "question": "Draw the architecture of a compiler.",
+                "topic": "Compiler Architecture",
+                "difficulty": "medium",
+                "time_limit_seconds": 600,
+                "expected_components": ["Lexer", "Parser", "Semantic Analyzer", "IR Generator", "Optimizer", "Code Generator"],
+                "expected_relationships": ["Lexer -> Parser", "Parser -> Semantic Analyzer"],
+                "rubric": [],
+            }
+        return {
+            "question": "Explain how HTTPS works to a nontechnical manager.",
+            "topic": "Technical Communication",
+            "difficulty": "medium",
+            "time_limit_seconds": 600,
+            "writing_subtype": "technical_explanation",
+            "word_limit": {"min_words": 20, "max_words": 300},
+            "rubric": [],
+        }
+
+    mock_client.generate_assessment_question = AsyncMock(side_effect=fake_generate_q)
+    mock_client.evaluate_coding_solution = AsyncMock(
+        return_value={
+            "criterion_scores": [
+                {"criterion": "Algorithmic Efficiency", "score": 90, "evidence": "O(log n) binary search", "notes": ""},
+                {"criterion": "Edge-Case Handling", "score": 80, "evidence": "Handles empty array", "notes": ""},
+                {"criterion": "Code Readability", "score": 85, "evidence": "Clear variable names", "notes": ""},
+            ],
+            "feedback": "Clean binary search implementation.",
+            "strengths": ["Optimal time complexity"],
+            "improvements": ["Add type hints"],
+        }
+    )
+    mock_client.transcribe_audio = AsyncMock(
+        return_value={
+            "text": "When our team disagreed on caching, I ran a benchmark and shared objective latency numbers.",
+            "language": "en",
+            "duration_seconds": 8.0,
+            "segments": [
+                {"start": 0.0, "end": 3.5, "text": "When our team disagreed on caching,", "avg_logprob": -0.22},
+                {"start": 4.3, "end": 7.8, "text": "I ran a benchmark and shared objective latency numbers.", "avg_logprob": -0.25},
+            ],
+        }
+    )
+    mock_client.evaluate_hr_response = AsyncMock(
+        return_value={
+            "criterion_scores": [
+                {"criterion": "Relevance to Question", "score": 90, "evidence": "Directly addresses disagreement", "notes": ""},
+                {"criterion": "Clarity & Structure", "score": 85, "evidence": "Clear action and outcome", "notes": ""},
+                {"criterion": "Completeness", "score": 80, "evidence": "Covers resolution", "notes": ""},
+                {"criterion": "Use of Examples", "score": 88, "evidence": "Caching benchmark example", "notes": ""},
+                {"criterion": "Communication Effectiveness", "score": 84, "evidence": "Concise delivery", "notes": ""},
+            ],
+            "feedback": "Strong example using objective data.",
+            "strengths": ["Data-driven resolution"],
+            "improvements": ["Elaborate on stakeholder buy-in"],
+        }
+    )
+    mock_client.interpret_diagram = AsyncMock(
+        return_value={
+            "components_detected": ["Lexer", "Parser", "Semantic Analyzer", "IR Generator", "Code Generator"],
+            "relationships_detected": ["Lexer -> Parser", "Parser -> Semantic Analyzer"],
+            "data_flow_direction": "left-to-right",
+            "confidence": "high",
+            "uncertainty_reason": None,
+            "interpretation_summary": "Compiler pipeline from lexical analysis to code generation.",
+        }
+    )
+    mock_client.evaluate_architecture_diagram = AsyncMock(
+        return_value={
+            "criterion_scores": [
+                {"criterion": "Required Components", "score": 82, "evidence": "5 of 6 stages present", "notes": ""},
+                {"criterion": "Component Naming Accuracy", "score": 90, "evidence": "Accurate stage names", "notes": ""},
+                {"criterion": "Component Relationships", "score": 85, "evidence": "Sequential stages", "notes": ""},
+                {"criterion": "Data Flow Direction", "score": 88, "evidence": "Left-to-right pipeline", "notes": ""},
+                {"criterion": "Architectural Correctness", "score": 85, "evidence": "Valid compiler flow", "notes": ""},
+            ],
+            "feedback": "Solid compiler pipeline; optimizer stage can be made explicit.",
+            "strengths": ["Clear frontend and backend separation"],
+            "improvements": ["Include explicit optimization pass"],
+        }
+    )
+    mock_client.evaluate_written_response = AsyncMock(
+        return_value={
+            "criterion_scores": [
+                {"criterion": "Technical Accuracy", "score": 88, "evidence": "Accurate TLS summary", "notes": ""},
+                {"criterion": "Audience Accessibility", "score": 92, "evidence": "Clear envelope analogy", "notes": ""},
+                {"criterion": "Structure & Clarity", "score": 86, "evidence": "Well organized", "notes": ""},
+                {"criterion": "Grammar & Conciseness", "score": 90, "evidence": "Clean prose", "notes": ""},
+            ],
+            "feedback": "Very accessible explanation for nontechnical readers.",
+            "strengths": ["Effective analogy"],
+            "improvements": ["Mention certificate verification briefly"],
+        }
+    )
+    mock_client.synthesize_structured_report = AsyncMock(
+        return_value={
+            "summary": "Strong across engineering, behavioral, architecture, and written communication.",
+            "technical_feedback": "Solid algorithmic and compiler architecture knowledge.",
+            "communication_feedback": "Clear spoken and written explanations.",
+            "missing_skills": ["Go"],
+            "strengths": ["Binary search", "Clear diagrams"],
+            "areas_for_improvement": ["Include optimizer stage"],
+        }
+    )
+    monkeypatch.setattr(main, "colab_client", mock_client)
+
+    upload = client.post(
+        "/api/sessions/upload",
+        data={"candidate_name": "Priya", "jd_text": "Systems Engineer", "resume_text": "Python & Compilers"},
+    )
+    sid = upload.json()["id"]
+    assert client.post(f"/api/sessions/{sid}/analyze").status_code == 200
+
+    plan_resp = client.post(f"/api/sessions/{sid}/plan")
+    assert plan_resp.status_code == 200
+    questions = plan_resp.json()["questions"]
+    assert [q["assessment_type"] for q in questions] == [
+        "coding",
+        "hr_behavioral",
+        "architecture",
+        "written_expression",
+    ]
+
+    # 1. Coding assessment
+    curr = client.get(f"/api/sessions/{sid}/current-question").json()
+    q1 = curr["current_question"]
+    assert q1["assessment_type"] == "coding"
+    assert q1["required_input_type"] == "code"
+
+    # Mismatched input format must be rejected
+    bad_submit = client.post(
+        f"/api/sessions/{sid}/questions/{q1['question_id']}/submit",
+        json={
+            "question_id": q1["question_id"],
+            "assessment_type": "coding",
+            "input_type": "text",
+            "written_text": "Not allowed",
+        },
+    )
+    assert bad_submit.status_code == 400
+
+    # Code execution disabled safely when CODE_SANDBOX_MODE=disabled
+    run_res = client.post(
+        f"/api/sessions/{sid}/code/run",
+        json={"question_id": q1["question_id"], "code": "def binary_search(nums, target):\n    return 0\n"},
+    )
+    assert run_res.status_code == 200
+    assert run_res.json()["execution_enabled"] is False
+    assert run_res.json()["execution_status"] == "sandbox_unavailable"
+
+    sub1 = client.post(
+        f"/api/sessions/{sid}/questions/{q1['question_id']}/submit",
+        json={
+            "question_id": q1["question_id"],
+            "assessment_type": "coding",
+            "input_type": "code",
+            "code": "def binary_search(nums, target):\n    return 0\n",
+        },
+    )
+    assert sub1.status_code == 200
+    assert sub1.json()["evaluation"]["evaluation_status"] == "partial_static_review"
+    assert sub1.json()["evaluation"]["total_score"] is None
+
+    # 2. HR & Behavioral + Webcam observation privacy check
+    curr = client.get(f"/api/sessions/{sid}/current-question").json()
+    q2 = curr["current_question"]
+    assert q2["assessment_type"] == "hr_behavioral"
+
+    # Upload audio on wrong question fails
+    assert (
+        client.post(
+            f"/api/sessions/{sid}/questions/{q1['question_id']}/audio",
+            files={"file": ("a.webm", b"audio", "audio/webm")},
+        ).status_code
+        == 400
+    )
+
+    tr = client.post(
+        f"/api/sessions/{sid}/questions/{q2['question_id']}/audio",
+        files={"file": ("hr.webm", b"audio-bytes", "audio/webm")},
+    )
+    assert tr.status_code == 200
+    metrics = tr.json()["speech_metrics"]
+    assert metrics["pronunciation_status"] == "unavailable"
+    assert metrics["pause_count"] == 1
+    assert metrics["speaking_rate_wpm"] > 0
+
+    # Webcam consent & neutral observations
+    assert (
+        client.post(f"/api/sessions/{sid}/webcam-consent", json={"consent_given": True}).status_code
+        == 200
+    )
+    obs = client.post(
+        f"/api/sessions/{sid}/observations",
+        json={
+            "question_id": q2["question_id"],
+            "events": [
+                {"timestamp_iso": "2026-12-13T10:00:00Z", "face_detected": True, "head_orientation": "center", "gaze_category": "center"},
+                {"timestamp_iso": "2026-12-13T10:00:02Z", "face_detected": True, "head_orientation": "left", "gaze_category": "left"},
+            ],
+        },
+    )
+    assert obs.status_code == 200
+    assert obs.json()["total_samples"] == 2
+    assert "Face detected during 100%" in obs.json()["neutral_observations"][0]
+
+    sub2 = client.post(
+        f"/api/sessions/{sid}/questions/{q2['question_id']}/submit",
+        json={
+            "question_id": q2["question_id"],
+            "assessment_type": "hr_behavioral",
+            "input_type": "voice",
+            "transcript": tr.json()["text"],
+            "speech_metrics": metrics,
+        },
+    )
+    assert sub2.status_code == 200
+    assert sub2.json()["evaluation"]["total_score"] == 86
+
+    # 3. Architecture assessment (first test uncertain diagram, then confident)
+    curr = client.get(f"/api/sessions/{sid}/current-question").json()
+    q3 = curr["current_question"]
+    assert q3["assessment_type"] == "architecture"
+
+    uncertain_sub = client.post(
+        f"/api/sessions/{sid}/questions/{q3['question_id']}/submit",
+        json={
+            "question_id": q3["question_id"],
+            "assessment_type": "architecture",
+            "input_type": "diagram",
+            "diagram_interpretation": {
+                "components_detected": [],
+                "relationships_detected": [],
+                "data_flow_direction": "",
+                "confidence": "uncertain",
+                "uncertainty_reason": "Blank or illegible drawing",
+                "interpretation_summary": "",
+            },
+            "diagram_submitted": True,
+        },
+    )
+    assert uncertain_sub.status_code == 200
+    assert uncertain_sub.json()["evaluation"]["evaluation_status"] == "uncertain"
+    assert uncertain_sub.json()["evaluation"]["total_score"] is None
+
+    diag = client.post(
+        f"/api/sessions/{sid}/questions/{q3['question_id']}/diagram",
+        files={"file": ("arch.png", b"png-bytes", "image/png")},
+    )
+    assert diag.status_code == 200
+    sub3 = client.post(
+        f"/api/sessions/{sid}/questions/{q3['question_id']}/submit",
+        json={
+            "question_id": q3["question_id"],
+            "assessment_type": "architecture",
+            "input_type": "diagram",
+            "diagram_interpretation": diag.json(),
+            "diagram_submitted": True,
+        },
+    )
+    assert sub3.status_code == 200
+    assert sub3.json()["evaluation"]["total_score"] == 86
+
+    # 4. Written expression
+    curr = client.get(f"/api/sessions/{sid}/current-question").json()
+    q4 = curr["current_question"]
+    assert q4["assessment_type"] == "written_expression"
+    sub4 = client.post(
+        f"/api/sessions/{sid}/questions/{q4['question_id']}/submit",
+        json={
+            "question_id": q4["question_id"],
+            "assessment_type": "written_expression",
+            "input_type": "text",
+            "written_text": "HTTPS is like sending a locked envelope with a verified seal so nobody in transit can read or alter your message.",
+        },
+    )
+    assert sub4.status_code == 200
+    assert sub4.json()["evaluation"]["total_score"] == 89
+
+    done = client.get(f"/api/sessions/{sid}/current-question").json()
+    assert done["is_interview_complete"] is True
+
+    # Final structured report (overall_score withheld because coding was static-only without sandbox!)
+    rep = client.post(f"/api/sessions/{sid}/structured-report")
+    assert rep.status_code == 200
+    rep_data = rep.json()
+    assert rep_data["webcam_observations_excluded_from_scoring"] is True
+    assert rep_data["is_complete"] is False
+    assert rep_data["overall_score"] is None
+    assert len(rep_data["categories"]) == 4
+
+    # Delete observations works
+    del_obs = client.delete(f"/api/sessions/{sid}/observations")
+    assert del_obs.status_code == 200
+    assert client.get(f"/api/sessions/{sid}").json()["observations"] is None
+
+
+@pytest.mark.anyio
+async def test_evaluate_coding_with_deterministic_sandbox_tests():
+    q = AssessmentQuestion(
+        question_id="q_001",
+        assessment_type="coding",
+        required_input_type="code",
+        question="Add two numbers.",
+        test_cases=[
+            CodingTestCase(input="[1, 2]", expected_output="3"),
+            CodingTestCase(input="[5, 5]", expected_output="10"),
+        ],
+    )
+    exec_res = CodeExecutionResult(
+        execution_enabled=True,
+        execution_status="failed",
+        sandbox_mode="docker",
+        passed_count=1,
+        total_count=2,
+    )
+    mock_client = ColabClient(base_url="https://example.ngrok-free.app", api_key="k")
+    mock_client.evaluate_coding_solution = AsyncMock(
+        return_value={
+            "criterion_scores": [
+                {"criterion": "Algorithmic Efficiency", "score": 80, "evidence": "O(1)", "notes": ""},
+                {"criterion": "Edge-Case Handling", "score": 60, "evidence": "Missed one case", "notes": ""},
+                {"criterion": "Code Readability", "score": 100, "evidence": "Clean", "notes": ""},
+            ],
+            "feedback": "1 of 2 tests passed.",
+            "strengths": ["Readable"],
+            "improvements": ["Fix second test case"],
+        }
+    )
+    ev = await evaluate_coding(q, "def add(a, b): return a + b", exec_res, "Backend", mock_client)
+    # 0.50*50 + 0.20*80 + 0.15*60 + 0.15*100 = 25 + 16 + 9 + 15 = 65
+    assert ev.total_score == 65
+    assert ev.evaluation_status == "completed"
+
+
+def test_database_non_destructive_migration(tmp_path):
+    db_file = str(tmp_path / "legacy.db")
+    with sqlite3.connect(db_file) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                candidate_name TEXT NOT NULL,
+                jd_text TEXT NOT NULL,
+                resume_text TEXT NOT NULL,
+                analysis_json TEXT,
+                report_json TEXT,
+                frame_notes_json TEXT DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'uploaded',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE turns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                question TEXT NOT NULL,
+                topic TEXT,
+                answer TEXT NOT NULL,
+                diagram_analysis TEXT,
+                evaluation_json TEXT,
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO sessions (id, candidate_name, jd_text, resume_text, status, created_at)
+            VALUES ('old123', 'Legacy User', 'JD', 'Resume', 'completed', '2026-01-01T00:00:00Z');
+            INSERT INTO turns (session_id, question, topic, answer, evaluation_json, created_at)
+            VALUES ('old123', 'Old Q', 'General', 'Old A', '{"score": 8}', '2026-01-01T00:01:00Z');
+            """
+        )
+
+    migrated = Database(db_file)
+    sess = migrated.get_session("old123")
+    assert sess is not None
+    assert sess["candidate_name"] == "Legacy User"
+    assert len(sess["turns"]) == 1
+    assert sess["turns"][0]["answer"] == "Old A"
+
+
+def test_plan_generation_retries_on_422_and_succeeds_with_realistic_resume_jd(client, monkeypatch, caplog):
+    """Verify up to 2 retries with validation_feedback when Colab returns HTTP 422, and no PII in logs."""
+    caplog.set_level(logging.WARNING, logger="sakshi.backend")
+    mock_client = ColabClient(base_url="https://example.ngrok-free.app", api_key="test-key")
+    mock_client.analyze_candidate = AsyncMock(
+        return_value={
+            "match_score": 87,
+            "summary": "Strong Python/FastAPI and distributed systems background.",
+            "strengths": ["Python", "FastAPI", "PostgreSQL", "System Design"],
+            "gaps": ["Compiler optimization"],
+            "recommended_topics": ["Algorithms", "Backend Architecture", "Technical Writing"],
+            "initial_question": "",
+        }
+    )
+
+    coding_attempts = {"count": 0}
+
+    async def realistic_generate(
+        jd_text,
+        resume_text,
+        skills,
+        assessment_type,
+        difficulty,
+        existing_questions,
+        validation_feedback=None,
+    ):
+        if assessment_type == "coding":
+            coding_attempts["count"] += 1
+            if coding_attempts["count"] == 1:
+                raise ColabConnectionError(
+                    "Colab validation error (HTTP 422): Model returned invalid JSON (Expecting ',' delimiter: line 7 column 23)",
+                    status_code=422,
+                    upstream_status_code=422,
+                )
+            assert validation_feedback is not None
+            assert "422" in validation_feedback
+            return {
+                "question": "Given a list of request timestamps, implement a sliding-window rate limiter in Python.",
+                "topic": "Algorithms & Rate Limiting",
+                "difficulty": "medium",
+                "time_limit_seconds": 900,
+                "function_name": "is_allowed",
+                "starter_code": "def is_allowed(timestamps, now, window_sec, limit):\n    pass",
+                "test_cases": [
+                    {"input": [[1, 2, 3], 4, 10, 3], "expected_output": False, "description": "Limit reached", "is_hidden": False},
+                    {"input": [[1, 2], 15, 10, 3], "expected_output": True, "description": "Expired window", "is_hidden": True},
+                ],
+                "rubric": [
+                    {"name": "Correctness", "description": "Window eviction accuracy", "weight": 0.5},
+                    {"name": "Efficiency", "description": "O(n) or O(log n) pruning", "weight": 0.5},
+                ],
+            }
+        if assessment_type == "hr_behavioral":
+            return {
+                "question": "Tell me about a production incident you helped diagnose and what changed afterward.",
+                "topic": "Ownership & Incident Response",
+                "difficulty": "medium",
+                "time_limit_seconds": 300,
+                "rubric": [
+                    {"name": "Clarity", "description": "Structured STAR narrative", "weight": 0.5},
+                    {"name": "Ownership", "description": "Follow-up preventive actions", "weight": 0.5},
+                ],
+            }
+        if assessment_type == "architecture":
+            return {
+                "question": "Draw the architecture of an asynchronous PDF processing and API gateway pipeline.",
+                "topic": "Distributed Backend Architecture",
+                "difficulty": "medium",
+                "time_limit_seconds": 600,
+                "expected_components": ["Client", "API Gateway", "FastAPI Service", "Worker Queue", "Database"],
+                "expected_relationships": ["Client -> API Gateway", "API Gateway -> FastAPI Service", "FastAPI Service -> Worker Queue"],
+                "rubric": [
+                    {"name": "Components", "description": "Includes queue and storage", "weight": 0.5},
+                    {"name": "Data Flow", "description": "Async decoupling", "weight": 0.5},
+                ],
+            }
+        return {
+            "question": "Explain database indexing trade-offs to a nontechnical product manager.",
+            "topic": "Written Technical Communication",
+            "difficulty": "medium",
+            "time_limit_seconds": 600,
+            "writing_subtype": "technical_explanation",
+            "word_limit": {"min_words": 100, "max_words": 350},
+            "rubric": [
+                {"name": "Accessibility", "description": "Avoids unexplained jargon", "weight": 0.5},
+                {"name": "Accuracy", "description": "Covers read vs write trade-off", "weight": 0.5},
+            ],
+        }
+
+    mock_client.generate_assessment_question = AsyncMock(side_effect=realistic_generate)
+    monkeypatch.setattr(main, "colab_client", mock_client)
+
+    realistic_jd = (
+        "Senior Backend Engineer (Python / FastAPI): Design scalable REST APIs, optimize PostgreSQL queries, "
+        "build rate limiters and async job pipelines, and mentor junior engineers."
+    )
+    realistic_resume = (
+        "SECRET_CANDIDATE_PII_NAME_MEERA_PATEL | Phone: 555-0199 | "
+        "6 years building Python FastAPI microservices, Redis rate limiters, PostgreSQL schemas, and React dashboards."
+    )
+
+    upload = client.post(
+        "/api/sessions/upload",
+        data={
+            "candidate_name": "Meera Patel",
+            "jd_text": realistic_jd,
+            "resume_text": realistic_resume,
+        },
+    )
+    assert upload.status_code == 200
+    sid = upload.json()["id"]
+
+    assert client.post(f"/api/sessions/{sid}/analyze").status_code == 200
+    plan_resp = client.post(f"/api/sessions/{sid}/plan")
+    assert plan_resp.status_code == 200
+    plan = plan_resp.json()
+
+    assert coding_attempts["count"] == 2
+    assert len(plan["questions"]) == 4
+    assert [q["assessment_type"] for q in plan["questions"]] == [
+        "coding",
+        "hr_behavioral",
+        "architecture",
+        "written_expression",
+    ]
+    # Verify JSON-value test_cases coerced to JSON strings cleanly
+    assert plan["questions"][0]["test_cases"][0]["expected_output"] == "false"
+
+    # Verify logs contain retry info without sensitive resume/JD/candidate PII
+    log_text = "\n".join(r.message for r in caplog.records)
+    assert "section=coding" in log_text
+    assert "SECRET_CANDIDATE_PII_NAME_MEERA_PATEL" not in log_text
+    assert "555-0199" not in log_text
+
+
+def test_colab_notebook_json_extractor_and_schema_validation(monkeypatch):
+    """Validate the Colab notebook's fence-stripping, balanced-brace parsing, Pydantic schemas, and retry logic."""
+    import types
+
+    # Stub Colab-only packages so Cell 5 pure-Python schema/retry helpers can be tested locally.
+    for mod_name in ("numpy", "PIL", "PIL.Image", "qwen_vl_utils"):
+        stub = types.ModuleType(mod_name)
+        if mod_name == "qwen_vl_utils":
+            stub.process_vision_info = lambda *a, **kw: (None, None)
+        if mod_name == "PIL":
+            stub.Image = types.ModuleType("PIL.Image")
+        monkeypatch.setitem(sys.modules, mod_name, stub)
+
+    nb_path = BACKEND_DIR.parent / "colab" / "ai_inference_server.ipynb"
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    cell5_source = "".join(nb["cells"][10]["source"])
+
+    # Load Cell 5 up through _generate_validated_json (before GPU functions run)
+    helper_end = cell5_source.index("def analyze_candidate(")
+    ns = {}
+    exec(compile(cell5_source[:helper_end], "colab_cell5_helpers", "exec"), ns)
+
+    fenced = 'Sure, here is the JSON:\n```json\n{\n  "question": "Implement binary search in Python.",\n  "topic": "Algorithms",\n  "difficulty": "medium",\n  "time_limit_seconds": 900,\n  "function_name": "binary_search",\n  "starter_code": "def binary_search(nums, target):\\n    pass",\n  "test_cases": [\n    {"input": "[[1,2,3], 2]", "expected_output": "1", "description": "Middle element", "is_hidden": false},\n    {"input": "[[1,2,3], 9]", "expected_output": "-1", "description": "Not found", "is_hidden": true}\n  ],\n  "rubric": [\n    {"name": "Correctness", "description": "Passes tests", "weight": 0.6},\n    {"name": "Complexity", "description": "O(log n)", "weight": 0.4}\n  ]\n}\n```\nHope this helps!'
+    parsed = ns["_extract_json"](fenced)
+    validated = ns["CodingQuestionSchema"].model_validate(parsed)
+    assert validated.function_name == "binary_search"
+    assert len(validated.test_cases) == 2
+
+    with pytest.raises(ValueError, match="invalid JSON"):
+        ns["_extract_json"]('{"question": "broken" "topic": "missing comma"}')
+
+    # Verify _generate_validated_json retries with error feedback and succeeds on attempt 2
+    calls = []
+
+    def fake_qwen(system_prompt, user_prompt, max_new_tokens=800, deterministic=True, schema_model=None):
+        calls.append({"user_prompt": user_prompt, "deterministic": deterministic, "schema_model": schema_model})
+        if len(calls) == 1:
+            return '{"question": "Implement LRU cache" "topic": "Data Structures"}'
+        return fenced
+
+    ns["_run_qwen_chat"] = fake_qwen
+    res = ns["_generate_validated_json"](
+        system_prompt="Return JSON",
+        user_prompt="Generate coding question",
+        schema_model=ns["CodingQuestionSchema"],
+        task_label="question:coding",
+    )
+    assert len(calls) == 2
+    assert calls[0]["deterministic"] is True
+    assert calls[0]["schema_model"] is ns["CodingQuestionSchema"]
+    assert "Validation Error:" in calls[1]["user_prompt"]
+    assert res["function_name"] == "binary_search"
+    assert len(ns["RECENT_RAW_MODEL_LOGS"]) == 1
+
+    # Verify all retries failing raises ValueError without fabricating fallback
+    ns["_run_qwen_chat"] = lambda *a, **kw: '{"broken": '
+    with pytest.raises(ValueError, match="failed schema validation"):
+        ns["_generate_validated_json"](
+            system_prompt="Return JSON",
+            user_prompt="Generate HR question",
+            schema_model=ns["HRQuestionSchema"],
+            task_label="question:hr_behavioral",
+        )
+
+

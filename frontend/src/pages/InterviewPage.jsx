@@ -1,207 +1,109 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Camera, Image as ImageIcon, Mic, Square, Send, Flag } from 'lucide-react'
+import { Flag, CheckCircle2, AlertTriangle, ArrowRight, RefreshCw } from 'lucide-react'
 import { api, extractApiError } from '../api/client'
+import CodeEditor from '../components/assessments/CodeEditor'
+import VoiceRecorder from '../components/assessments/VoiceRecorder'
+import DiagramCanvas from '../components/assessments/DiagramCanvas'
+import WritingEditor from '../components/assessments/WritingEditor'
+import WebcamObserver from '../components/assessments/WebcamObserver'
+
+const ASSESSMENT_META = {
+  coding: {
+    title: 'Coding Assessment',
+    badge: 'Mandatory Input: Python Code Editor',
+  },
+  hr_behavioral: {
+    title: 'HR & Behavioral Assessment',
+    badge: 'Mandatory Input: Voice Recording',
+  },
+  architecture: {
+    title: 'System & Compiler Architecture',
+    badge: 'Mandatory Input: Diagram Canvas',
+  },
+  written_expression: {
+    title: 'Creative & Written Expression',
+    badge: 'Mandatory Input: Written Editor',
+  },
+}
 
 export default function InterviewPage() {
   const { sessionId } = useParams()
   const navigate = useNavigate()
 
   const [session, setSession] = useState(null)
-  const [currentQuestion, setCurrentQuestion] = useState(null)
-  const [answerText, setAnswerText] = useState('')
-  const [diagramAnalysis, setDiagramAnalysis] = useState('')
-  const [lastEvaluation, setLastEvaluation] = useState(null)
-  const [frameStatus, setFrameStatus] = useState(null)
+  const [questionState, setQuestionState] = useState(null)
+  const [lastTurnEvaluation, setLastTurnEvaluation] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [generatingPlan, setGeneratingPlan] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [finishing, setFinishing] = useState(false)
   const [error, setError] = useState(null)
 
-  const [loadingQuestion, setLoadingQuestion] = useState(false)
-  const [transcribing, setTranscribing] = useState(false)
-  const [analyzingDiagram, setAnalyzingDiagram] = useState(false)
-  const [submittingAnswer, setSubmittingAnswer] = useState(false)
-  const [finishing, setFinishing] = useState(false)
-
-  const [recording, setRecording] = useState(false)
-  const mediaRecorderRef = useRef(null)
-  const audioChunksRef = useRef([])
-
-  const [cameraOn, setCameraOn] = useState(false)
-  const videoRef = useRef(null)
-  const streamRef = useRef(null)
-
-  const loadSession = async () => {
+  const loadInterviewState = async () => {
+    setLoading(true)
+    setError(null)
     try {
-      const res = await api.get(`/api/sessions/${sessionId}`)
-      setSession(res.data)
-      if (!currentQuestion) {
-        if (res.data.turns?.length === 0 && res.data.analysis?.initial_question) {
-          setCurrentQuestion({
-            question: res.data.analysis.initial_question,
-            topic: res.data.analysis.recommended_topics?.[0] || 'Core Technical',
-            difficulty: 'medium',
-          })
-        } else {
-          await fetchNextQuestion()
-        }
+      const sessRes = await api.get(`/api/sessions/${sessionId}`)
+      setSession(sessRes.data)
+
+      if (!sessRes.data.interview_plan) {
+        setQuestionState(null)
+        return
       }
+
+      const qRes = await api.get(`/api/sessions/${sessionId}/current-question`)
+      setQuestionState(qRes.data)
     } catch (err) {
       setError(extractApiError(err))
+    } finally {
+      setLoading(false)
     }
   }
 
   useEffect(() => {
-    loadSession()
-    return () => {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop())
-      }
-    }
+    loadInterviewState()
   }, [sessionId])
 
-  const fetchNextQuestion = async () => {
-    setLoadingQuestion(true)
+  const handleGeneratePlan = async () => {
+    setGeneratingPlan(true)
     setError(null)
     try {
-      const res = await api.post(`/api/sessions/${sessionId}/question`)
-      setCurrentQuestion(res.data)
-      setAnswerText('')
-      setDiagramAnalysis('')
-      setLastEvaluation(null)
+      await api.post(`/api/sessions/${sessionId}/plan`)
+      await loadInterviewState()
     } catch (err) {
       setError(extractApiError(err))
     } finally {
-      setLoadingQuestion(false)
+      setGeneratingPlan(false)
     }
   }
 
-  const startRecording = async () => {
+  const handleSubmitAssessment = async (payload) => {
+    if (!questionState?.current_question) return
+    setSubmitting(true)
     setError(null)
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const recorder = new MediaRecorder(stream)
-      audioChunksRef.current = []
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) audioChunksRef.current.push(e.data)
-      }
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop())
-        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' })
-        await uploadAudioForTranscription(blob)
-      }
-      mediaRecorderRef.current = recorder
-      recorder.start()
-      setRecording(true)
-    } catch (err) {
-      setError('Microphone access denied or unavailable: ' + err.message)
-    }
-  }
-
-  const stopRecording = () => {
-    if (mediaRecorderRef.current && recording) {
-      mediaRecorderRef.current.stop()
-      setRecording(false)
-    }
-  }
-
-  const uploadAudioForTranscription = async (blob) => {
-    setTranscribing(true)
-    setError(null)
-    try {
-      const formData = new FormData()
-      formData.append('file', blob, 'answer.webm')
-      const res = await api.post(`/api/sessions/${sessionId}/transcribe`, formData)
-      const transcript = res.data.text
-      if (transcript) {
-        setAnswerText((prev) => (prev ? `${prev}\n${transcript}` : transcript))
-      }
+      const qid = questionState.current_question.question_id
+      const res = await api.post(`/api/sessions/${sessionId}/questions/${qid}/submit`, payload)
+      setLastTurnEvaluation(res.data.evaluation)
+      const [sessRes, qRes] = await Promise.all([
+        api.get(`/api/sessions/${sessionId}`),
+        api.get(`/api/sessions/${sessionId}/current-question`),
+      ])
+      setSession(sessRes.data)
+      setQuestionState(qRes.data)
     } catch (err) {
       setError(extractApiError(err))
     } finally {
-      setTranscribing(false)
+      setSubmitting(false)
     }
   }
 
-  const handleDiagramUpload = async (e) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    setAnalyzingDiagram(true)
-    setError(null)
-    try {
-      const formData = new FormData()
-      formData.append('file', file)
-      formData.append('context', currentQuestion?.question || '')
-      const res = await api.post(`/api/sessions/${sessionId}/diagram`, formData)
-      setDiagramAnalysis(res.data.analysis)
-    } catch (err) {
-      setError(extractApiError(err))
-    } finally {
-      setAnalyzingDiagram(false)
-    }
-  }
-
-  const toggleCamera = async () => {
-    if (cameraOn) {
-      streamRef.current?.getTracks().forEach((t) => t.stop())
-      streamRef.current = null
-      setCameraOn(false)
-      return
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true })
-      streamRef.current = stream
-      if (videoRef.current) videoRef.current.srcObject = stream
-      setCameraOn(true)
-    } catch (err) {
-      setError('Camera unavailable: ' + err.message)
-    }
-  }
-
-  const captureAndAnalyzeFrame = async () => {
-    if (!videoRef.current) return
-    const canvas = document.createElement('canvas')
-    canvas.width = videoRef.current.videoWidth || 640
-    canvas.height = videoRef.current.videoHeight || 480
-    canvas.getContext('2d').drawImage(videoRef.current, 0, 0, canvas.width, canvas.height)
-    canvas.toBlob(async (blob) => {
-      if (!blob) return
-      try {
-        const formData = new FormData()
-        formData.append('file', blob, 'frame.jpg')
-        const res = await api.post(`/api/sessions/${sessionId}/frame`, formData)
-        setFrameStatus(res.data)
-      } catch (err) {
-        setError(extractApiError(err))
-      }
-    }, 'image/jpeg')
-  }
-
-  const handleSubmitAnswer = async (e) => {
-    e.preventDefault()
-    if (!currentQuestion || !answerText.trim()) return
-    setSubmittingAnswer(true)
-    setError(null)
-    try {
-      const res = await api.post(`/api/sessions/${sessionId}/answer`, {
-        question: currentQuestion.question,
-        topic: currentQuestion.topic,
-        answer_text: answerText.trim(),
-        diagram_analysis: diagramAnalysis || null,
-      })
-      setLastEvaluation(res.data.evaluation)
-      const updated = await api.get(`/api/sessions/${sessionId}`)
-      setSession(updated.data)
-    } catch (err) {
-      setError(extractApiError(err))
-    } finally {
-      setSubmittingAnswer(false)
-    }
-  }
-
-  const handleFinishInterview = async () => {
+  const handleFinishReport = async () => {
     setFinishing(true)
     setError(null)
     try {
-      await api.post(`/api/sessions/${sessionId}/report`)
+      await api.post(`/api/sessions/${sessionId}/structured-report`)
       navigate(`/results/${sessionId}`)
     } catch (err) {
       setError(extractApiError(err))
@@ -210,174 +112,214 @@ export default function InterviewPage() {
     }
   }
 
+  if (loading) {
+    return <p className="text-sm text-slate-600">Loading structured interview session...</p>
+  }
+
+  const currentQuestion = questionState?.current_question
+  const isComplete = questionState?.is_interview_complete
+  const meta = currentQuestion ? ASSESSMENT_META[currentQuestion.assessment_type] : null
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div>
-          <h1 className="text-lg font-semibold text-slate-900">
-            Live Interview — {session?.candidate_name || 'Candidate'}
-          </h1>
-          <p className="text-xs text-slate-500">
-            Completed Questions: {session?.turns?.length || 0}
-          </p>
+      {/* Header & Section Progress */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-lg font-semibold text-slate-900">
+              Structured Assessment — {session?.candidate_name || 'Candidate'}
+            </h1>
+            {questionState && (
+              <p className="text-xs text-slate-500">
+                Progress: {questionState.completed_count} of {questionState.total_questions} assessment tasks completed
+              </p>
+            )}
+          </div>
+
+          <button
+            onClick={handleFinishReport}
+            disabled={finishing || (session?.turns?.length || 0) === 0}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+          >
+            <Flag className="h-4 w-4" />
+            {finishing ? 'Generating Final Report...' : 'Generate Final Report'}
+          </button>
         </div>
 
-        <button
-          onClick={handleFinishInterview}
-          disabled={finishing || (session?.turns?.length || 0) === 0}
-          className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
-        >
-          <Flag className="h-4 w-4" />
-          {finishing ? 'Generating Final Report...' : 'Finish & Generate Report'}
-        </button>
+        {questionState?.section_order?.length > 0 && (
+          <div className="mt-4 grid gap-2 sm:grid-cols-4">
+            {questionState.section_order.map((sec) => {
+              const isCurrent = currentQuestion?.assessment_type === sec
+              const secDone =
+                (session?.turns || []).some((t) => t.assessment_type === sec) && !isCurrent
+              return (
+                <div
+                  key={sec}
+                  className={`rounded-lg border px-3 py-2 text-xs ${
+                    isCurrent
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : secDone
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-600'
+                  }`}
+                >
+                  <div className="font-semibold">{ASSESSMENT_META[sec]?.title || sec}</div>
+                </div>
+              )
+            })}
+          </div>
+        )}
       </div>
 
       {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+          <span>{error}</span>
+          <button
+            onClick={loadInterviewState}
+            className="inline-flex items-center gap-1 rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Reload Session
+          </button>
+        </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="space-y-6 lg:col-span-2">
-          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="flex items-center justify-between">
-              <span className="rounded bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
-                {currentQuestion?.topic || 'Question'}
-              </span>
-              <button
-                onClick={fetchNextQuestion}
-                disabled={loadingQuestion}
-                className="text-xs font-medium text-slate-600 hover:underline"
-              >
-                {loadingQuestion ? 'Generating...' : 'Skip / Next Question'}
-              </button>
+      {/* Missing plan recovery */}
+      {!session?.interview_plan && (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <h2 className="text-base font-semibold text-slate-900">Interview Plan Not Yet Generated</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Generate the structured 4-category assessment plan via Google Colab before beginning.
+          </p>
+          <button
+            onClick={handleGeneratePlan}
+            disabled={generatingPlan}
+            className="mt-4 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {generatingPlan ? 'Generating Plan via Colab...' : 'Generate Structured Interview Plan'}
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Last Evaluation Summary Card */}
+      {lastTurnEvaluation && (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              {lastTurnEvaluation.evaluation_status === 'completed' ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 text-amber-700" />
+              )}
+              Previous Submission Saved ({ASSESSMENT_META[lastTurnEvaluation.assessment_type]?.title})
             </div>
-            <p className="mt-3 text-base font-medium text-slate-900">
-              {loadingQuestion ? 'Generating next question via Colab...' : currentQuestion?.question}
-            </p>
+            <span className="rounded-full bg-slate-100 px-3 py-0.5 text-xs font-semibold text-slate-800">
+              {lastTurnEvaluation.total_score != null
+                ? `Score: ${lastTurnEvaluation.total_score}/100`
+                : `Status: ${lastTurnEvaluation.evaluation_status}`}
+            </span>
+          </div>
+          <p className="mt-2 text-sm text-slate-700">{lastTurnEvaluation.feedback}</p>
+          {lastTurnEvaluation.uncertainty_notes?.length > 0 && (
+            <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs text-amber-800">
+              {lastTurnEvaluation.uncertainty_notes.map((n, i) => (
+                <li key={i}>{n}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* Interview Complete State */}
+      {isComplete && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-6 text-center shadow-sm">
+          <h2 className="text-lg font-semibold text-emerald-900">All Assessment Sections Completed</h2>
+          <p className="mt-1 text-sm text-emerald-800">
+            All scheduled assessment tasks have been submitted and saved. Generate the structured evaluation report to review results.
+          </p>
+          <button
+            onClick={handleFinishReport}
+            disabled={finishing}
+            className="mt-4 inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+          >
+            <Flag className="h-4 w-4" />
+            {finishing ? 'Generating Structured Report...' : 'View Final Evaluation Report'}
+          </button>
+        </div>
+      )}
+
+      {/* Active Assessment Workspace — Strictly Controlled by Backend Question Metadata */}
+      {currentQuestion && !isComplete && (
+        <div className={currentQuestion.assessment_type === 'hr_behavioral' ? 'grid gap-6 lg:grid-cols-3' : 'space-y-6'}>
+          <div className={currentQuestion.assessment_type === 'hr_behavioral' ? 'space-y-6 lg:col-span-2' : 'space-y-6'}>
+            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-slate-900 px-3 py-0.5 text-xs font-medium text-white">
+                    {meta?.title}
+                  </span>
+                  <span className="rounded bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                    {currentQuestion.topic} • {currentQuestion.difficulty}
+                  </span>
+                </div>
+                <span className="text-xs font-medium text-slate-500">{meta?.badge}</span>
+              </div>
+
+              <h2 className="mt-4 text-base font-medium leading-relaxed text-slate-900">
+                {currentQuestion.question}
+              </h2>
+            </div>
+
+            {currentQuestion.assessment_type === 'coding' && (
+              <CodeEditor
+                sessionId={sessionId}
+                question={currentQuestion}
+                sandboxEnabled={Boolean(questionState.code_sandbox_enabled)}
+                submitting={submitting}
+                onSubmit={handleSubmitAssessment}
+              />
+            )}
+
+            {currentQuestion.assessment_type === 'hr_behavioral' && (
+              <VoiceRecorder
+                sessionId={sessionId}
+                question={currentQuestion}
+                submitting={submitting}
+                onSubmit={handleSubmitAssessment}
+              />
+            )}
+
+            {currentQuestion.assessment_type === 'architecture' && (
+              <DiagramCanvas
+                sessionId={sessionId}
+                question={currentQuestion}
+                submitting={submitting}
+                onSubmit={handleSubmitAssessment}
+              />
+            )}
+
+            {currentQuestion.assessment_type === 'written_expression' && (
+              <WritingEditor
+                question={currentQuestion}
+                submitting={submitting}
+                onSubmit={handleSubmitAssessment}
+              />
+            )}
           </div>
 
-          <form onSubmit={handleSubmitAnswer} className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="text-sm font-medium text-slate-800">Your Answer</label>
-              <div className="flex items-center gap-2">
-                {!recording ? (
-                  <button
-                    type="button"
-                    onClick={startRecording}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <Mic className="h-3.5 w-3.5 text-red-600" />
-                    Record Voice
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={stopRecording}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700"
-                  >
-                    <Square className="h-3.5 w-3.5" />
-                    Stop Recording
-                  </button>
-                )}
-
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
-                  <ImageIcon className="h-3.5 w-3.5" />
-                  {analyzingDiagram ? 'Analyzing Diagram...' : 'Upload Diagram'}
-                  <input type="file" accept="image/*" className="hidden" onChange={handleDiagramUpload} />
-                </label>
-              </div>
-            </div>
-
-            {transcribing && (
-              <p className="mt-2 text-xs text-slate-500">Transcribing audio via Colab Faster-Whisper...</p>
-            )}
-
-            <textarea
-              rows={6}
-              value={answerText}
-              onChange={(e) => setAnswerText(e.target.value)}
-              placeholder="Type your answer or use Record Voice..."
-              className="mt-3 w-full rounded-lg border border-slate-300 p-3 text-sm focus:border-slate-900 focus:outline-none"
-            />
-
-            {diagramAnalysis && (
-              <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
-                <strong className="block text-slate-900">Diagram Analysis (Qwen2.5-VL):</strong>
-                {diagramAnalysis}
-              </div>
-            )}
-
-            <div className="mt-4 flex items-center gap-3">
-              <button
-                type="submit"
-                disabled={submittingAnswer || !answerText.trim()}
-                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                <Send className="h-4 w-4" />
-                {submittingAnswer ? 'Evaluating...' : 'Submit Answer'}
-              </button>
-              {lastEvaluation && (
-                <button
-                  type="button"
-                  onClick={fetchNextQuestion}
-                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
-                >
-                  Next Question
-                </button>
-              )}
-            </div>
-          </form>
-
-          {lastEvaluation && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5 text-sm">
-              <div className="font-semibold text-emerald-900">
-                Evaluation Score: {lastEvaluation.score}/10
-              </div>
-              <p className="mt-1 text-emerald-800">{lastEvaluation.feedback}</p>
+          {currentQuestion.assessment_type === 'hr_behavioral' && (
+            <div>
+              <WebcamObserver
+                sessionId={sessionId}
+                questionId={currentQuestion.question_id}
+                initialConsent={session?.webcam_consent}
+                initialObservations={session?.observations}
+              />
             </div>
           )}
         </div>
-
-        <div className="space-y-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">Optional Webcam Check</h2>
-              <button
-                type="button"
-                onClick={toggleCamera}
-                className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <Camera className="h-3.5 w-3.5" />
-                {cameraOn ? 'Turn Off' : 'Turn On'}
-              </button>
-            </div>
-            <p className="mt-1 text-xs text-slate-500">
-              Frames are sent to Colab MediaPipe remotely (zero local models).
-            </p>
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`mt-3 w-full rounded-lg bg-slate-900 ${cameraOn ? 'block' : 'hidden'}`}
-            />
-            {cameraOn && (
-              <button
-                type="button"
-                onClick={captureAndAnalyzeFrame}
-                className="mt-3 w-full rounded-lg border border-slate-300 bg-white py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                Analyze Current Frame
-              </button>
-            )}
-            {frameStatus && (
-              <div className="mt-2 rounded bg-slate-50 p-2 text-xs text-slate-700">
-                {frameStatus.engagement_note}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+      )}
     </div>
   )
 }

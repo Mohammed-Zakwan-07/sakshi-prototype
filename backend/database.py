@@ -10,7 +10,7 @@ def _utc_now() -> str:
 
 
 class Database:
-    """Lightweight SQLite persistence for interview sessions, turns, and reports."""
+    """Lightweight SQLite persistence with non-destructive migrations for structured assessments."""
 
     def __init__(self, db_path: str):
         self.db_path = db_path
@@ -20,7 +20,19 @@ class Database:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
         return conn
+
+    def _ensure_columns(
+        self, conn: sqlite3.Connection, table: str, columns: Dict[str, str]
+    ) -> None:
+        existing = {
+            row["name"]
+            for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        for col_name, col_def in columns.items():
+            if col_name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
 
     def init_schema(self) -> None:
         with self._connect() as conn:
@@ -51,6 +63,29 @@ class Database:
                 );
                 """
             )
+            self._ensure_columns(
+                conn,
+                "sessions",
+                {
+                    "config_json": "TEXT",
+                    "interview_plan_json": "TEXT",
+                    "webcam_consent_json": "TEXT",
+                    "observations_json": "TEXT",
+                    "updated_at": "TEXT",
+                },
+            )
+            self._ensure_columns(
+                conn,
+                "turns",
+                {
+                    "question_id": "TEXT",
+                    "assessment_type": "TEXT",
+                    "required_input_type": "TEXT",
+                    "question_metadata_json": "TEXT",
+                    "answer_payload_json": "TEXT",
+                    "evaluation_status": "TEXT",
+                },
+            )
 
     def create_session(
         self,
@@ -58,15 +93,24 @@ class Database:
         candidate_name: str,
         jd_text: str,
         resume_text: str,
+        config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         created_at = _utc_now()
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO sessions (id, candidate_name, jd_text, resume_text, status, created_at)
-                VALUES (?, ?, ?, ?, 'uploaded', ?)
+                INSERT INTO sessions (id, candidate_name, jd_text, resume_text, config_json, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'uploaded', ?, ?)
                 """,
-                (session_id, candidate_name, jd_text, resume_text, created_at),
+                (
+                    session_id,
+                    candidate_name,
+                    jd_text,
+                    resume_text,
+                    json.dumps(config) if config else None,
+                    created_at,
+                    created_at,
+                ),
             )
         return self.get_session(session_id)  # type: ignore[return-value]
 
@@ -75,10 +119,26 @@ class Database:
             conn.execute(
                 """
                 UPDATE sessions
-                SET analysis_json = ?, status = 'analyzed'
+                SET analysis_json = ?, status = CASE WHEN status = 'uploaded' THEN 'analyzed' ELSE status END, updated_at = ?
                 WHERE id = ?
                 """,
-                (json.dumps(analysis), session_id),
+                (json.dumps(analysis), _utc_now(), session_id),
+            )
+
+    def save_interview_plan(
+        self,
+        session_id: str,
+        config: Dict[str, Any],
+        plan: Dict[str, Any],
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE sessions
+                SET config_json = ?, interview_plan_json = ?, status = 'planned', updated_at = ?
+                WHERE id = ?
+                """,
+                (json.dumps(config), json.dumps(plan), _utc_now(), session_id),
             )
 
     def update_report(self, session_id: str, report: Dict[str, Any]) -> None:
@@ -86,10 +146,10 @@ class Database:
             conn.execute(
                 """
                 UPDATE sessions
-                SET report_json = ?, status = 'completed'
+                SET report_json = ?, status = 'completed', updated_at = ?
                 WHERE id = ?
                 """,
-                (json.dumps(report), session_id),
+                (json.dumps(report), _utc_now(), session_id),
             )
 
     def append_frame_note(self, session_id: str, note: str) -> None:
@@ -100,8 +160,33 @@ class Database:
         notes.append(note)
         with self._connect() as conn:
             conn.execute(
-                "UPDATE sessions SET frame_notes_json = ? WHERE id = ?",
-                (json.dumps(notes[-20:]), session_id),
+                "UPDATE sessions SET frame_notes_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(notes[-20:]), _utc_now(), session_id),
+            )
+
+    def save_webcam_consent(self, session_id: str, consent: Dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE sessions SET webcam_consent_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(consent), _utc_now(), session_id),
+            )
+
+    def save_observations(self, session_id: str, observations: Dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE sessions SET observations_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(observations), _utc_now(), session_id),
+            )
+
+    def delete_observations(self, session_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE sessions
+                SET observations_json = NULL, frame_notes_json = '[]', updated_at = ?
+                WHERE id = ?
+                """,
+                (_utc_now(), session_id),
             )
 
     def add_turn(
@@ -112,13 +197,29 @@ class Database:
         answer: str,
         diagram_analysis: Optional[str],
         evaluation: Dict[str, Any],
+        question_id: Optional[str] = None,
+        assessment_type: Optional[str] = None,
+        required_input_type: Optional[str] = None,
+        question_metadata: Optional[Dict[str, Any]] = None,
+        answer_payload: Optional[Dict[str, Any]] = None,
+        evaluation_status: Optional[str] = None,
     ) -> Dict[str, Any]:
         created_at = _utc_now()
         with self._connect() as conn:
+            # If resubmitting the same structured question_id, replace previous attempt cleanly
+            if question_id:
+                conn.execute(
+                    "DELETE FROM turns WHERE session_id = ? AND question_id = ?",
+                    (session_id, question_id),
+                )
             cursor = conn.execute(
                 """
-                INSERT INTO turns (session_id, question, topic, answer, diagram_analysis, evaluation_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO turns (
+                    session_id, question, topic, answer, diagram_analysis, evaluation_json,
+                    created_at, question_id, assessment_type, required_input_type,
+                    question_metadata_json, answer_payload_json, evaluation_status
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -128,21 +229,33 @@ class Database:
                     diagram_analysis,
                     json.dumps(evaluation),
                     created_at,
+                    question_id,
+                    assessment_type,
+                    required_input_type,
+                    json.dumps(question_metadata) if question_metadata else None,
+                    json.dumps(answer_payload) if answer_payload else None,
+                    evaluation_status or evaluation.get("evaluation_status"),
                 ),
             )
             conn.execute(
-                "UPDATE sessions SET status = 'interviewing' WHERE id = ? AND status != 'completed'",
-                (session_id,),
+                "UPDATE sessions SET status = 'interviewing', updated_at = ? WHERE id = ? AND status != 'completed'",
+                (_utc_now(), session_id),
             )
             turn_id = cursor.lastrowid
         return {
             "id": turn_id,
             "session_id": session_id,
+            "question_id": question_id,
+            "assessment_type": assessment_type,
+            "required_input_type": required_input_type,
             "question": question,
             "topic": topic,
             "answer": answer,
             "diagram_analysis": diagram_analysis,
+            "question_metadata": question_metadata,
+            "answer_payload": answer_payload,
             "evaluation": evaluation,
+            "evaluation_status": evaluation_status or evaluation.get("evaluation_status"),
             "created_at": created_at,
         }
 
@@ -162,11 +275,25 @@ class Database:
                 {
                     "id": t["id"],
                     "session_id": t["session_id"],
+                    "question_id": t["question_id"],
+                    "assessment_type": t["assessment_type"],
+                    "required_input_type": t["required_input_type"],
                     "question": t["question"],
                     "topic": t["topic"],
                     "answer": t["answer"],
                     "diagram_analysis": t["diagram_analysis"],
+                    "question_metadata": (
+                        json.loads(t["question_metadata_json"])
+                        if t["question_metadata_json"]
+                        else None
+                    ),
+                    "answer_payload": (
+                        json.loads(t["answer_payload_json"])
+                        if t["answer_payload_json"]
+                        else None
+                    ),
                     "evaluation": json.loads(t["evaluation_json"]) if t["evaluation_json"] else None,
+                    "evaluation_status": t["evaluation_status"],
                     "created_at": t["created_at"],
                 }
             )
@@ -176,11 +303,28 @@ class Database:
             "candidate_name": row["candidate_name"],
             "jd_text": row["jd_text"],
             "resume_text": row["resume_text"],
+            "config": json.loads(row["config_json"]) if row["config_json"] else None,
             "analysis": json.loads(row["analysis_json"]) if row["analysis_json"] else None,
+            "interview_plan": (
+                json.loads(row["interview_plan_json"])
+                if row["interview_plan_json"]
+                else None
+            ),
             "report": json.loads(row["report_json"]) if row["report_json"] else None,
             "frame_notes": json.loads(row["frame_notes_json"] or "[]"),
+            "webcam_consent": (
+                json.loads(row["webcam_consent_json"])
+                if row["webcam_consent_json"]
+                else None
+            ),
+            "observations": (
+                json.loads(row["observations_json"])
+                if row["observations_json"]
+                else None
+            ),
             "status": row["status"],
             "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
             "turns": turns,
         }
 
@@ -202,7 +346,11 @@ class Database:
                     "created_at": r["created_at"],
                     "match_score": analysis.get("match_score") if analysis else None,
                     "overall_score": report.get("overall_score") if report else None,
-                    "recommendation": report.get("recommendation") if report else None,
+                    "recommendation": (
+                        report.get("recommendation") or report.get("decision_support_status")
+                        if report
+                        else None
+                    ),
                 }
             )
         return items

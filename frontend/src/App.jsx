@@ -10,17 +10,17 @@ export default function App() {
     <BrowserRouter>
       <div className="min-h-screen bg-slate-50">
         <header className="border-b border-slate-200 bg-white">
-          <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3.5">
+          <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5">
             <Link to="/" className="text-base font-bold tracking-tight text-slate-900">
-              AI Interview Platform
+              SAKSHI AI Interview Platform
             </Link>
             <span className="text-xs text-slate-500">
-              Local FastAPI + Remote Colab GPU
+              Multimodal Assessment • Local FastAPI + Remote Colab GPU
             </span>
           </div>
         </header>
 
-        <main className="mx-auto max-w-5xl px-4 py-6">
+        <main className="mx-auto max-w-6xl px-4 py-6">
           <ColabStatusBanner />
           <Routes>
             <Route path="/" element={<UploadPage />} />

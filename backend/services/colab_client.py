@@ -5,10 +5,16 @@ import httpx
 class ColabConnectionError(Exception):
     """Raised when Colab is unconfigured, unreachable, or returns an error."""
 
-    def __init__(self, message: str, status_code: int = 503):
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 503,
+        upstream_status_code: Optional[int] = None,
+    ):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+        self.upstream_status_code = upstream_status_code
 
 
 class ColabClient:
@@ -97,11 +103,24 @@ class ColabClient:
             raise ColabConnectionError(
                 "Colab rejected COLAB_API_KEY (401 Unauthorized). Check backend/.env.",
                 status_code=502,
+                upstream_status_code=401,
+            )
+        if resp.status_code == 422:
+            detail = resp.text[:400]
+            try:
+                detail = resp.json().get("detail", detail)
+            except Exception:
+                pass
+            raise ColabConnectionError(
+                f"Colab validation error (HTTP 422): {detail}",
+                status_code=422,
+                upstream_status_code=422,
             )
         if resp.status_code >= 400:
             raise ColabConnectionError(
                 f"Colab returned HTTP {resp.status_code}: {resp.text[:300]}",
                 status_code=502,
+                upstream_status_code=resp.status_code,
             )
         return resp.json()
 
@@ -138,13 +157,28 @@ class ColabClient:
             raise ColabConnectionError(
                 "Colab rejected COLAB_API_KEY (401 Unauthorized). Check backend/.env.",
                 status_code=502,
+                upstream_status_code=401,
+            )
+        if resp.status_code == 422:
+            detail = resp.text[:400]
+            try:
+                detail = resp.json().get("detail", detail)
+            except Exception:
+                pass
+            raise ColabConnectionError(
+                f"Colab validation error (HTTP 422): {detail}",
+                status_code=422,
+                upstream_status_code=422,
             )
         if resp.status_code >= 400:
             raise ColabConnectionError(
                 f"Colab returned HTTP {resp.status_code}: {resp.text[:300]}",
                 status_code=502,
+                upstream_status_code=resp.status_code,
             )
         return resp.json()
+
+    # --- Existing endpoints preserved ---
 
     async def analyze_candidate(self, jd_text: str, resume_text: str) -> Dict[str, Any]:
         return await self._post_json(
@@ -227,3 +261,147 @@ class ColabClient:
         self, filename: str, content: bytes, content_type: str = "image/jpeg"
     ) -> Dict[str, Any]:
         return await self._post_file("/api/analyze-frame", filename, content, content_type)
+
+    # --- Structured assessment endpoints ---
+
+    async def generate_assessment_question(
+        self,
+        jd_text: str,
+        resume_text: str,
+        skills: List[str],
+        assessment_type: str,
+        difficulty: str,
+        existing_questions: List[str],
+        validation_feedback: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "jd_text": jd_text,
+            "resume_text": resume_text,
+            "skills": skills,
+            "assessment_type": assessment_type,
+            "difficulty": difficulty,
+            "existing_questions": existing_questions,
+        }
+        if validation_feedback:
+            payload["validation_feedback"] = validation_feedback
+        return await self._post_json("/api/generate-assessment-question", payload)
+
+    async def evaluate_coding_solution(
+        self,
+        question: str,
+        code: str,
+        execution_summary: Dict[str, Any],
+        jd_text: str,
+        criteria: List[str],
+    ) -> Dict[str, Any]:
+        return await self._post_json(
+            "/api/evaluate-coding",
+            {
+                "question": question,
+                "code": code,
+                "execution_summary": execution_summary,
+                "jd_text": jd_text,
+                "criteria": criteria,
+            },
+        )
+
+    async def evaluate_hr_response(
+        self,
+        question: str,
+        transcript: str,
+        speech_metrics: Dict[str, Any],
+        jd_text: str,
+        rubric: List[str],
+    ) -> Dict[str, Any]:
+        return await self._post_json(
+            "/api/evaluate-hr",
+            {
+                "question": question,
+                "transcript": transcript,
+                "speech_metrics": speech_metrics,
+                "jd_text": jd_text,
+                "rubric": rubric,
+            },
+        )
+
+    async def interpret_diagram(
+        self,
+        filename: str,
+        content: bytes,
+        content_type: str = "image/png",
+        question: str = "",
+        expected_components: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        import json
+
+        return await self._post_file(
+            "/api/interpret-diagram",
+            filename,
+            content,
+            content_type,
+            form_data={
+                "question": question,
+                "expected_components_json": json.dumps(expected_components or []),
+            },
+        )
+
+    async def evaluate_architecture_diagram(
+        self,
+        question: str,
+        diagram_interpretation: Dict[str, Any],
+        expected_components: List[str],
+        expected_relationships: List[str],
+        jd_text: str,
+        criteria: List[str],
+    ) -> Dict[str, Any]:
+        return await self._post_json(
+            "/api/evaluate-architecture",
+            {
+                "question": question,
+                "diagram_interpretation": diagram_interpretation,
+                "expected_components": expected_components,
+                "expected_relationships": expected_relationships,
+                "jd_text": jd_text,
+                "criteria": criteria,
+            },
+        )
+
+    async def evaluate_written_response(
+        self,
+        question: str,
+        written_text: str,
+        writing_subtype: str,
+        rubric: List[Dict[str, Any]],
+        word_count: int,
+        word_limit: Optional[Dict[str, Any]],
+        jd_text: str,
+    ) -> Dict[str, Any]:
+        return await self._post_json(
+            "/api/evaluate-writing",
+            {
+                "question": question,
+                "written_text": written_text,
+                "writing_subtype": writing_subtype,
+                "rubric": rubric,
+                "word_count": word_count,
+                "word_limit": word_limit,
+                "jd_text": jd_text,
+            },
+        )
+
+    async def synthesize_structured_report(
+        self,
+        jd_text: str,
+        resume_text: str,
+        category_summaries: List[Dict[str, Any]],
+        qa_evidence: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        return await self._post_json(
+            "/api/final-report-structured",
+            {
+                "jd_text": jd_text,
+                "resume_text": resume_text,
+                "category_summaries": category_summaries,
+                "qa_evidence": qa_evidence,
+            },
+        )
