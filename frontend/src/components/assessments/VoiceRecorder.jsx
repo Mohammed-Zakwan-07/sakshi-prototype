@@ -169,8 +169,16 @@ export default function VoiceRecorder({
     setTranscribing(true)
     setError(null)
     try {
+      const mime = (blob.type || 'audio/webm').toLowerCase()
+      const ext = mime.includes('mp4')
+        ? 'mp4'
+        : mime.includes('ogg')
+        ? 'ogg'
+        : mime.includes('wav')
+        ? 'wav'
+        : 'webm'
       const formData = new FormData()
-      formData.append('file', blob, 'hr_answer.webm')
+      formData.append('file', blob, `hr_answer.${ext}`)
       const res = await api.post(
         `/api/sessions/${sessionId}/questions/${question.question_id}/audio`,
         formData
@@ -265,6 +273,17 @@ export default function VoiceRecorder({
             >
               <Square className="h-4 w-4" />
               Stop Recording
+            </button>
+          )}
+
+          {audioBlob && !recording && !transcript && (
+            <button
+              type="button"
+              onClick={() => transcribeRecording(audioBlob)}
+              disabled={transcribing || submitting}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Retry Transcription
             </button>
           )}
 

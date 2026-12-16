@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ArrowRight, CheckCircle2, AlertCircle, SlidersHorizontal } from 'lucide-react'
-import { api, extractApiError } from '../api/client'
+import { api, extractApiError, generatePlanSectionWise } from '../api/client'
 
 const SECTION_LABELS = {
   coding: 'Coding Assessment (Python Editor)',
@@ -19,6 +19,7 @@ export default function AnalysisPage() {
   const [loading, setLoading] = useState(true)
   const [analyzing, setAnalyzing] = useState(false)
   const [planning, setPlanning] = useState(false)
+  const [planProgress, setPlanProgress] = useState('')
   const [error, setError] = useState(null)
 
   const loadData = async () => {
@@ -64,28 +65,34 @@ export default function AnalysisPage() {
       return
     }
     setPlanning(true)
+    setPlanProgress('Starting assessment generation...')
     setError(null)
     try {
-      await api.post(`/api/sessions/${sessionId}/plan`, {
-        section_order: platformConfig?.section_order || [
-          'coding',
-          'hr_behavioral',
-          'architecture',
-          'written_expression',
-        ],
-        section_counts: platformConfig?.section_counts || {
-          coding: 1,
-          hr_behavioral: 1,
-          architecture: 1,
-          written_expression: 1,
+      await generatePlanSectionWise(
+        sessionId,
+        {
+          section_order: platformConfig?.section_order || [
+            'coding',
+            'hr_behavioral',
+            'architecture',
+            'written_expression',
+          ],
+          section_counts: platformConfig?.section_counts || {
+            coding: 1,
+            hr_behavioral: 1,
+            architecture: 1,
+            written_expression: 1,
+          },
+          difficulty,
         },
-        difficulty,
-      })
+        setPlanProgress
+      )
       navigate(`/interview/${session.id}`)
     } catch (err) {
       setError(extractApiError(err))
     } finally {
       setPlanning(false)
+      setPlanProgress('')
     }
   }
 
@@ -124,7 +131,7 @@ export default function AnalysisPage() {
             className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
             {planning
-              ? 'Generating Assessment Plan via Colab...'
+              ? planProgress || 'Generating Assessment Plan via Colab...'
               : existingPlan
               ? 'Resume Structured Interview'
               : 'Generate Assessment Plan & Start'}

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import shutil
 import subprocess
@@ -220,6 +221,16 @@ class CodeSandboxService:
                         error_message=f"Isolated sandbox returned HTTP {resp.status_code}.",
                     )
                 data = resp.json()
+                compile_block = data.get("compile") or {}
+                if compile_block and compile_block.get("code", 0) != 0:
+                    return CodeExecutionResult(
+                        execution_enabled=True,
+                        execution_status="error",
+                        sandbox_mode="http",
+                        total_count=len(question.test_cases),
+                        stderr=(compile_block.get("stderr") or compile_block.get("output") or "")[:2000],
+                        error_message="Compilation or syntax error in sandbox.",
+                    )
                 run_block = data.get("run", data)
                 stdout = run_block.get("stdout", "")
                 stderr = run_block.get("stderr", "")
@@ -274,6 +285,7 @@ class CodeSandboxService:
                 "/tmp:rw,noexec,nosuid,size=16m",
                 "--cap-drop=ALL",
                 "--security-opt=no-new-privileges",
+                "--user=65534:65534",
                 "python:3.12-slim",
                 "python",
                 "-I",
@@ -281,22 +293,48 @@ class CodeSandboxService:
             ]
             t0 = time.perf_counter()
             try:
-                proc = subprocess.run(
+                proc = await asyncio.to_thread(
+                    subprocess.run,
                     cmd,
                     input=harness_script,
                     text=True,
                     capture_output=True,
                     timeout=self.timeout_seconds + 2.0,
                 )
-                if proc.returncode != 0 and "Cannot connect to the Docker daemon" in proc.stderr:
+                stderr_lower = (proc.stderr or "").lower()
+                if proc.returncode != 0 and any(
+                    marker in stderr_lower
+                    for marker in (
+                        "cannot connect to the docker",
+                        "failed to connect to the docker",
+                        "dockerdesktoplinuxengine",
+                        "is the docker daemon running",
+                    )
+                ):
                     return CodeExecutionResult(
                         execution_enabled=False,
                         execution_status="sandbox_unavailable",
                         sandbox_mode="docker",
                         total_count=len(question.test_cases),
-                        error_message="Docker daemon is not running; isolated sandbox unavailable.",
+                        error_message="Docker daemon is not running; start Docker Desktop to enable isolated Python execution.",
+                    )
+                if proc.returncode != 0 and "unable to find image" in stderr_lower:
+                    return CodeExecutionResult(
+                        execution_enabled=False,
+                        execution_status="sandbox_unavailable",
+                        sandbox_mode="docker",
+                        total_count=len(question.test_cases),
+                        error_message="Docker image 'python:3.12-slim' is not available locally. Run: docker pull python:3.12-slim",
                     )
                 return _parse_harness_output(proc.stdout, proc.stderr, "docker", question)
+            except FileNotFoundError:
+                return CodeExecutionResult(
+                    execution_enabled=False,
+                    execution_status="sandbox_unavailable",
+                    sandbox_mode="docker",
+                    total_count=len(question.test_cases),
+                    error_message="Docker CLI executable not found; isolated sandbox unavailable.",
+                )
             except subprocess.TimeoutExpired:
                 return CodeExecutionResult(
                     execution_enabled=True,

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Flag, CheckCircle2, AlertTriangle, ArrowRight, RefreshCw } from 'lucide-react'
-import { api, extractApiError } from '../api/client'
+import { api, extractApiError, generatePlanSectionWise } from '../api/client'
 import CodeEditor from '../components/assessments/CodeEditor'
 import VoiceRecorder from '../components/assessments/VoiceRecorder'
 import DiagramCanvas from '../components/assessments/DiagramCanvas'
@@ -36,6 +36,7 @@ export default function InterviewPage() {
   const [lastTurnEvaluation, setLastTurnEvaluation] = useState(null)
   const [loading, setLoading] = useState(true)
   const [generatingPlan, setGeneratingPlan] = useState(false)
+  const [planProgress, setPlanProgress] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [finishing, setFinishing] = useState(false)
   const [error, setError] = useState(null)
@@ -67,14 +68,25 @@ export default function InterviewPage() {
 
   const handleGeneratePlan = async () => {
     setGeneratingPlan(true)
+    setPlanProgress('Starting assessment generation...')
     setError(null)
     try {
-      await api.post(`/api/sessions/${sessionId}/plan`)
+      const cfgRes = await api.get('/api/config')
+      await generatePlanSectionWise(
+        sessionId,
+        {
+          section_order: cfgRes.data?.section_order,
+          section_counts: cfgRes.data?.section_counts,
+          difficulty: cfgRes.data?.default_difficulty || 'medium',
+        },
+        setPlanProgress
+      )
       await loadInterviewState()
     } catch (err) {
       setError(extractApiError(err))
     } finally {
       setGeneratingPlan(false)
+      setPlanProgress('')
     }
   }
 
@@ -196,7 +208,7 @@ export default function InterviewPage() {
             disabled={generatingPlan}
             className="mt-4 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
-            {generatingPlan ? 'Generating Plan via Colab...' : 'Generate Structured Interview Plan'}
+            {generatingPlan ? planProgress || 'Generating Plan via Colab...' : 'Generate Structured Interview Plan'}
             <ArrowRight className="h-4 w-4" />
           </button>
         </div>
@@ -251,8 +263,8 @@ export default function InterviewPage() {
 
       {/* Active Assessment Workspace — Strictly Controlled by Backend Question Metadata */}
       {currentQuestion && !isComplete && (
-        <div className={currentQuestion.assessment_type === 'hr_behavioral' ? 'grid gap-6 lg:grid-cols-3' : 'space-y-6'}>
-          <div className={currentQuestion.assessment_type === 'hr_behavioral' ? 'space-y-6 lg:col-span-2' : 'space-y-6'}>
+        <div className="grid gap-6 lg:grid-cols-3">
+          <div className="space-y-6 lg:col-span-2">
             <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -308,16 +320,14 @@ export default function InterviewPage() {
             )}
           </div>
 
-          {currentQuestion.assessment_type === 'hr_behavioral' && (
-            <div>
-              <WebcamObserver
-                sessionId={sessionId}
-                questionId={currentQuestion.question_id}
-                initialConsent={session?.webcam_consent}
-                initialObservations={session?.observations}
-              />
-            </div>
-          )}
+          <div>
+            <WebcamObserver
+              sessionId={sessionId}
+              questionId={currentQuestion.question_id}
+              initialConsent={session?.webcam_consent}
+              initialObservations={session?.observations}
+            />
+          </div>
         </div>
       )}
     </div>

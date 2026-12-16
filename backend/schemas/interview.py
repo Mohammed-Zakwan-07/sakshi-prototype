@@ -120,10 +120,44 @@ class CodingTestCase(BaseModel):
         return json.dumps(v)
 
 
+def normalize_percentage_rubric_weights(rubric: List["RubricCriterion"]) -> List["RubricCriterion"]:
+    """Validate 0-100 percentage weights; convert only unambiguous 0-1 fractions or minor rounding drift."""
+    if not rubric:
+        return rubric
+    weights = [float(item.weight) for item in rubric]
+    if any(w <= 0 for w in weights):
+        raise ValueError("All rubric criterion weights must be > 0.")
+
+    total = sum(weights)
+    # Unambiguous 0.0-1.0 fractional convention (e.g., [0.4, 0.3, 0.3])
+    if all(w <= 1.0 for w in weights) and 0.99 <= total <= 1.01:
+        scaled = [round(w * 100.0, 2) for w in weights]
+        diff = round(100.0 - sum(scaled), 2)
+        if diff != 0:
+            scaled[-1] = round(scaled[-1] + diff, 2)
+        return [item.model_copy(update={"weight": s}) for item, s in zip(rubric, scaled)]
+
+    # Standard 0-100 percentage convention (allow minor rounding drift 99.0-101.0)
+    if any(w > 100.0 for w in weights):
+        raise ValueError("Rubric criterion weights must be <= 100 on the 0-100 percentage scale.")
+    if not (99.0 <= total <= 101.0):
+        raise ValueError(
+            f"Rubric percentage weights must sum to 100 (got {round(total, 2)})."
+        )
+    if abs(total - 100.0) > 1e-6:
+        scaled = [round((w / total) * 100.0, 2) for w in weights]
+        diff = round(100.0 - sum(scaled), 2)
+        if diff != 0:
+            scaled[-1] = round(scaled[-1] + diff, 2)
+        return [item.model_copy(update={"weight": s}) for item, s in zip(rubric, scaled)]
+
+    return rubric
+
+
 class RubricCriterion(BaseModel):
     name: str = Field(min_length=1)
     description: str = ""
-    weight: float = Field(default=1.0, gt=0)
+    weight: float = Field(gt=0, le=100)
 
 
 class WordLimit(BaseModel):
@@ -160,12 +194,14 @@ class AssessmentQuestion(BaseModel):
     word_limit: Optional[WordLimit] = None
 
     @model_validator(mode="after")
-    def validate_input_matches_assessment(self) -> "AssessmentQuestion":
+    def validate_input_and_rubric(self) -> "AssessmentQuestion":
         expected = ASSESSMENT_TO_INPUT_TYPE[self.assessment_type]
         if self.required_input_type != expected:
             raise ValueError(
                 f"assessment_type '{self.assessment_type}' requires required_input_type='{expected}', got '{self.required_input_type}'"
             )
+        if self.rubric:
+            self.rubric = normalize_percentage_rubric_weights(self.rubric)
         return self
 
 

@@ -83,6 +83,7 @@ export default function WebcamObserver({
 
   useEffect(() => {
     return () => {
+      flushObservations()
       stopCamera()
       if (landmarkerRef.current?.close) {
         try {
@@ -256,7 +257,7 @@ export default function WebcamObserver({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Eye className="h-4 w-4 text-slate-700" />
-          <h2 className="text-sm font-semibold text-slate-900">Webcam Observation (Optional)</h2>
+          <h2 className="text-sm font-semibold text-slate-900">Webcam Monitoring (Mandatory)</h2>
         </div>
         <span
           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
@@ -271,10 +272,10 @@ export default function WebcamObserver({
       <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] leading-relaxed text-slate-600">
         <div className="flex items-center gap-1.5 font-semibold text-slate-800">
           <ShieldCheck className="h-3.5 w-3.5 text-slate-700" />
-          Consent & Non-Scoring Notice
+          Monitoring & Non-Scoring Notice
         </div>
         <p className="mt-1">
-          Optional MediaPipe tracking records neutral face visibility, head orientation, and approximate gaze categories. Raw frames are never stored, and observations <strong>never affect your score or hiring recommendation</strong>.
+          Camera presence and head orientation are monitored throughout the interview via MediaPipe. Raw frames are never stored, and observations <strong>never affect your answer scores or infer honesty</strong>.
         </p>
       </div>
 

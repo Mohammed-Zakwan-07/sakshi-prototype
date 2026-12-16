@@ -387,6 +387,7 @@ def test_full_structured_multimodal_workflow(client, monkeypatch):
     assert bad_submit.status_code == 400
 
     # Code execution disabled safely when CODE_SANDBOX_MODE=disabled
+    monkeypatch.setattr(main.code_sandbox, "mode", "disabled")
     run_res = client.post(
         f"/api/sessions/{sid}/code/run",
         json={"question_id": q1["question_id"], "code": "def binary_search(nums, target):\n    return 0\n"},
@@ -808,7 +809,67 @@ def test_colab_notebook_json_extractor_and_schema_validation(monkeypatch):
     assert calls[0]["schema_model"] is ns["CodingQuestionSchema"]
     assert "Validation Error:" in calls[1]["user_prompt"]
     assert res["function_name"] == "binary_search"
+    # Unambiguous 0.6/0.4 fractional rubric is deterministically normalized to 60.0/40.0 without retry
+    assert [c["weight"] for c in res["rubric"]] == [60.0, 40.0]
     assert len(ns["RECENT_RAW_MODEL_LOGS"]) == 1
+
+    # Verify all four Colab category schemas accept 0-100 percentage weights (including weight=30)
+    hr_valid = ns["HRQuestionSchema"].model_validate({
+        "question": "Describe a time you resolved a production outage.",
+        "topic": "Incident Response",
+        "difficulty": "medium",
+        "time_limit_seconds": 300,
+        "rubric": [
+            {"name": "Relevance", "description": "Addresses outage", "weight": 30},
+            {"name": "Clarity", "description": "Clear STAR format", "weight": 25},
+            {"name": "Examples", "description": "Concrete metrics", "weight": 25},
+            {"name": "Communication", "description": "Concise delivery", "weight": 20},
+        ],
+    })
+    assert sum(c.weight for c in hr_valid.rubric) == 100.0
+
+    arch_valid = ns["ArchitectureQuestionSchema"].model_validate({
+        "question": "Draw a compiler pipeline architecture.",
+        "topic": "Compilers",
+        "difficulty": "medium",
+        "time_limit_seconds": 600,
+        "expected_components": ["Lexer", "Parser", "IR", "CodeGen"],
+        "expected_relationships": ["Lexer -> Parser", "Parser -> IR"],
+        "rubric": [
+            {"name": "Components", "description": "All stages", "weight": 40},
+            {"name": "Data Flow", "description": "Correct arrows", "weight": 35},
+            {"name": "Correctness", "description": "Valid passes", "weight": 25},
+        ],
+    })
+    assert sum(c.weight for c in arch_valid.rubric) == 100.0
+
+    written_valid = ns["WrittenQuestionSchema"].model_validate({
+        "question": "Explain TLS to a product manager.",
+        "topic": "Technical Writing",
+        "difficulty": "medium",
+        "time_limit_seconds": 600,
+        "writing_subtype": "technical_explanation",
+        "word_limit": {"min_words": 80, "max_words": 300},
+        "rubric": [
+            {"name": "Accuracy", "description": "Sound concepts", "weight": 35},
+            {"name": "Accessibility", "description": "Clear analogies", "weight": 35},
+            {"name": "Clarity", "description": "Well structured", "weight": 30},
+        ],
+    })
+    assert sum(c.weight for c in written_valid.rubric) == 100.0
+
+    # Verify ambiguous/invalid totals (e.g. sum=60) are rejected, never blindly clamped
+    with pytest.raises(Exception, match="sum to 100"):
+        ns["HRQuestionSchema"].model_validate({
+            "question": "Describe a difficult team conflict.",
+            "topic": "Teamwork",
+            "difficulty": "medium",
+            "time_limit_seconds": 300,
+            "rubric": [
+                {"name": "Relevance", "description": "On topic", "weight": 30},
+                {"name": "Clarity", "description": "Structured", "weight": 30},
+            ],
+        })
 
     # Verify all retries failing raises ValueError without fabricating fallback
     ns["_run_qwen_chat"] = lambda *a, **kw: '{"broken": '
@@ -819,5 +880,144 @@ def test_colab_notebook_json_extractor_and_schema_validation(monkeypatch):
             schema_model=ns["HRQuestionSchema"],
             task_label="question:hr_behavioral",
         )
+
+
+def test_backend_rubric_weight_validation_and_normalization():
+    """Verify backend AssessmentQuestion standardizes 0-100 percentages and rejects ambiguous totals."""
+    q = AssessmentQuestion(
+        question_id="q_hr_1",
+        assessment_type="hr_behavioral",
+        required_input_type="voice",
+        question="Tell me about a time you mentored a teammate.",
+        rubric=[
+            {"name": "Relevance", "description": "Mentoring focus", "weight": 0.4},
+            {"name": "Clarity", "description": "STAR structure", "weight": 0.35},
+            {"name": "Impact", "description": "Measurable outcome", "weight": 0.25},
+        ],
+    )
+    assert [c.weight for c in q.rubric] == [40.0, 35.0, 25.0]
+
+    with pytest.raises(ValueError, match="sum to 100"):
+        AssessmentQuestion(
+            question_id="q_hr_bad",
+            assessment_type="hr_behavioral",
+            required_input_type="voice",
+            question="Tell me about a time you mentored a teammate.",
+            rubric=[
+                {"name": "Relevance", "description": "Mentoring focus", "weight": 30},
+                {"name": "Clarity", "description": "STAR structure", "weight": 30},
+            ],
+        )
+
+
+def test_section_wise_plan_generation_and_audio_format_validation(client, monkeypatch):
+    """Verify section-wise /plan/question + /plan/commit and unsupported audio rejection."""
+    async def fake_gen_q(**kwargs):
+        sec = kwargs["assessment_type"]
+        if sec == "coding":
+            return {
+                "question": "Implement two_sum(nums, target).",
+                "topic": "Arrays",
+                "difficulty": "medium",
+                "time_limit_seconds": 900,
+                "function_name": "two_sum",
+                "starter_code": "def two_sum(nums, target):\n    pass",
+                "test_cases": [
+                    {"input": "[[2,7,11], 9]", "expected_output": "[0, 1]", "description": "basic", "is_hidden": False},
+                    {"input": "[[3,2,4], 6]", "expected_output": "[1, 2]", "description": "second", "is_hidden": True},
+                ],
+                "rubric": [
+                    {"name": "Correctness", "description": "Passes tests", "weight": 60},
+                    {"name": "Complexity", "description": "O(n) time", "weight": 40},
+                ],
+            }
+        return {
+            "question": "Tell me about a challenging bug you resolved.",
+            "topic": "Ownership",
+            "difficulty": "medium",
+            "time_limit_seconds": 300,
+            "rubric": [
+                {"name": "Clarity", "description": "STAR structure", "weight": 50},
+                {"name": "Impact", "description": "Clear outcome", "weight": 50},
+            ],
+        }
+
+    monkeypatch.setattr(main.colab_client, "generate_assessment_question", fake_gen_q)
+
+    up = client.post(
+        "/api/sessions/upload",
+        data={"candidate_name": "Bob", "jd_text": "Python engineer", "resume_text": "3 yrs Python"},
+    )
+    sid = up.json()["id"]
+
+    q1 = client.post(
+        f"/api/sessions/{sid}/plan/question",
+        json={"assessment_type": "coding", "difficulty": "medium", "question_index": 1, "existing_questions": []},
+    )
+    assert q1.status_code == 200
+    assert q1.json()["question_id"] == "q_001"
+
+    q2 = client.post(
+        f"/api/sessions/{sid}/plan/question",
+        json={"assessment_type": "hr_behavioral", "difficulty": "medium", "question_index": 2, "existing_questions": [q1.json()["question"]]},
+    )
+    assert q2.status_code == 200
+    assert q2.json()["question_id"] == "q_002"
+
+    commit = client.post(
+        f"/api/sessions/{sid}/plan/commit",
+        json={
+            "config": {
+                "section_order": ["coding", "hr_behavioral"],
+                "section_counts": {"coding": 1, "hr_behavioral": 1},
+                "difficulty": "medium",
+            },
+            "questions": [q1.json(), q2.json()],
+        },
+    )
+    assert commit.status_code == 200
+    assert len(commit.json()["questions"]) == 2
+
+    bad_audio = client.post(
+        f"/api/sessions/{sid}/questions/q_002/audio",
+        files={"file": ("notes.txt", b"not audio", "text/plain")},
+    )
+    assert bad_audio.status_code == 400
+    assert "Unsupported audio format" in bad_audio.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_docker_sandbox_handles_windows_daemon_unavailable(monkeypatch):
+    """Verify Docker sandbox reports sandbox_unavailable cleanly when Docker daemon is stopped."""
+    import subprocess
+    from config import Settings
+    from services.code_sandbox import CodeSandboxService
+
+    monkeypatch.setattr("services.code_sandbox.shutil.which", lambda _: "docker")
+
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(
+            args=args[0],
+            returncode=1,
+            stdout="",
+            stderr="failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine",
+        )
+
+    monkeypatch.setattr("services.code_sandbox.subprocess.run", fake_run)
+
+    sandbox = CodeSandboxService(Settings(code_sandbox_mode="docker"))
+    q = AssessmentQuestion(
+        question_id="q_001",
+        assessment_type="coding",
+        required_input_type="code",
+        question="Add two numbers.",
+        starter_code="def add(a, b):\n    return a + b",
+        function_name="add",
+        test_cases=[{"input": "[1, 2]", "expected_output": "3", "description": "basic"}],
+    )
+    res = await sandbox.execute_python("def add(a, b):\n    return a + b", q)
+    assert res.execution_enabled is False
+    assert res.execution_status == "sandbox_unavailable"
+    assert "Docker daemon is not running" in (res.error_message or "")
 
 

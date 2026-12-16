@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from config import get_settings
 from database import Database
@@ -192,6 +192,128 @@ def _validate_generated_question_completeness(q: AssessmentQuestion) -> None:
             raise ValueError("Written expression question must specify writing_subtype.")
 
 
+class SingleQuestionPlanRequest(BaseModel):
+    assessment_type: str
+    difficulty: str = "medium"
+    question_index: int = 1
+    existing_questions: List[str] = []
+
+
+class CommitPlanRequest(BaseModel):
+    config: InterviewPlanConfig
+    questions: List[AssessmentQuestion]
+
+
+async def _generate_single_question(
+    session: Dict[str, Any],
+    section: str,
+    qid: str,
+    difficulty: str,
+    skills: List[str],
+    existing_prompts: List[str],
+    max_attempts: int = 2,
+) -> AssessmentQuestion:
+    expected_input = ASSESSMENT_TO_INPUT_TYPE[section]
+    last_err: Optional[Exception] = None
+    validation_feedback: Optional[str] = None
+
+    for attempt in range(max_attempts):
+        try:
+            kwargs: Dict[str, Any] = {
+                "jd_text": session["jd_text"],
+                "resume_text": session["resume_text"],
+                "skills": skills[:10],
+                "assessment_type": section,
+                "difficulty": difficulty,
+                "existing_questions": existing_prompts,
+            }
+            if validation_feedback:
+                kwargs["validation_feedback"] = validation_feedback
+
+            raw = await colab_client.generate_assessment_question(**kwargs)
+            if not isinstance(raw, dict):
+                raise ValueError("Model returned non-object JSON for question.")
+            raw["question_id"] = qid
+            raw["assessment_type"] = section
+            raw["required_input_type"] = expected_input
+            if "difficulty" not in raw or raw["difficulty"] not in ("easy", "medium", "hard"):
+                raw["difficulty"] = difficulty
+            candidate_q = AssessmentQuestion(**raw)
+            _validate_generated_question_completeness(candidate_q)
+            return candidate_q
+        except ColabConnectionError as exc:
+            if exc.upstream_status_code != 422:
+                raise
+            last_err = exc
+            validation_feedback = exc.message[:500]
+            logger.warning(
+                "Colab rejected generated question schema (section=%s, attempt=%d/%d): %s",
+                section,
+                attempt + 1,
+                max_attempts,
+                exc.message[:250],
+            )
+        except (ValidationError, ValueError) as exc:
+            last_err = exc
+            validation_feedback = str(exc)[:500]
+            logger.warning(
+                "Local Pydantic validation failed for generated question (section=%s, attempt=%d/%d): %s",
+                section,
+                attempt + 1,
+                max_attempts,
+                str(exc)[:250],
+            )
+
+    raise HTTPException(
+        status_code=502,
+        detail=(
+            f"Failed to generate a valid '{section}' question from Colab Qwen2.5-3B-Instruct "
+            f"after {max_attempts} attempts: {last_err}. No fallback question was fabricated; please retry."
+        ),
+    )
+
+
+@app.post("/api/sessions/{session_id}/plan/question", response_model=AssessmentQuestion)
+async def generate_plan_question(session_id: str, payload: SingleQuestionPlanRequest):
+    session = _get_session_or_404(session_id)
+    if payload.assessment_type not in ASSESSMENT_TO_INPUT_TYPE:
+        raise HTTPException(status_code=400, detail=f"Unsupported assessment_type: {payload.assessment_type}")
+    difficulty = payload.difficulty if payload.difficulty in ("easy", "medium", "hard") else "medium"
+    analysis = session.get("analysis") or {}
+    skills: List[str] = list(analysis.get("recommended_topics", [])) + list(analysis.get("strengths", []))
+    qid = f"q_{max(1, payload.question_index):03d}"
+    return await _generate_single_question(
+        session=session,
+        section=payload.assessment_type,
+        qid=qid,
+        difficulty=difficulty,
+        skills=skills,
+        existing_prompts=payload.existing_questions,
+        max_attempts=2,
+    )
+
+
+@app.post("/api/sessions/{session_id}/plan/commit", response_model=InterviewPlan)
+async def commit_interview_plan(session_id: str, payload: CommitPlanRequest):
+    _get_session_or_404(session_id)
+    if not payload.questions:
+        raise HTTPException(
+            status_code=400,
+            detail="Interview configuration produced zero questions. Set at least one section count >= 1.",
+        )
+    for q in payload.questions:
+        _validate_generated_question_completeness(q)
+    plan = InterviewPlan(
+        plan_id=f"plan_{uuid.uuid4().hex[:8]}",
+        section_order=payload.config.section_order,
+        section_counts={k: int(v) for k, v in payload.config.section_counts.items()},
+        questions=payload.questions,
+        created_at=datetime.now(timezone.utc).isoformat(),
+    )
+    db.save_interview_plan(session_id, payload.config.model_dump(), plan.model_dump())
+    return plan
+
+
 @app.post("/api/sessions/{session_id}/plan", response_model=InterviewPlan)
 async def create_interview_plan(
     session_id: str,
@@ -211,75 +333,21 @@ async def create_interview_plan(
     questions: List[AssessmentQuestion] = []
     existing_prompts: List[str] = []
     q_counter = 1
-    max_attempts = 3
 
     for section in resolved_config.section_order:
         count = resolved_config.section_counts.get(section, 1)
         for _ in range(count):
             qid = f"q_{q_counter:03d}"
             q_counter += 1
-            expected_input = ASSESSMENT_TO_INPUT_TYPE[section]
-
-            last_err: Optional[Exception] = None
-            validation_feedback: Optional[str] = None
-            generated_question: Optional[AssessmentQuestion] = None
-            for attempt in range(max_attempts):
-                try:
-                    kwargs: Dict[str, Any] = {
-                        "jd_text": session["jd_text"],
-                        "resume_text": session["resume_text"],
-                        "skills": skills[:10],
-                        "assessment_type": section,
-                        "difficulty": resolved_config.difficulty,
-                        "existing_questions": existing_prompts,
-                    }
-                    if validation_feedback:
-                        kwargs["validation_feedback"] = validation_feedback
-
-                    raw = await colab_client.generate_assessment_question(**kwargs)
-                    if not isinstance(raw, dict):
-                        raise ValueError("Model returned non-object JSON for question.")
-                    raw["question_id"] = qid
-                    raw["assessment_type"] = section
-                    raw["required_input_type"] = expected_input
-                    if "difficulty" not in raw or raw["difficulty"] not in ("easy", "medium", "hard"):
-                        raw["difficulty"] = resolved_config.difficulty
-                    candidate_q = AssessmentQuestion(**raw)
-                    _validate_generated_question_completeness(candidate_q)
-                    generated_question = candidate_q
-                    break
-                except ColabConnectionError as exc:
-                    if exc.upstream_status_code != 422:
-                        raise
-                    last_err = exc
-                    validation_feedback = exc.message[:500]
-                    logger.warning(
-                        "Colab rejected generated question schema (section=%s, attempt=%d/%d): %s",
-                        section,
-                        attempt + 1,
-                        max_attempts,
-                        exc.message[:250],
-                    )
-                except (ValidationError, ValueError) as exc:
-                    last_err = exc
-                    validation_feedback = str(exc)[:500]
-                    logger.warning(
-                        "Local Pydantic validation failed for generated question (section=%s, attempt=%d/%d): %s",
-                        section,
-                        attempt + 1,
-                        max_attempts,
-                        str(exc)[:250],
-                    )
-
-            if generated_question is None:
-                raise HTTPException(
-                    status_code=502,
-                    detail=(
-                        f"Failed to generate a valid '{section}' question from Colab Qwen2.5-3B-Instruct "
-                        f"after {max_attempts} attempts: {last_err}. No fallback question was fabricated; please retry."
-                    ),
-                )
-
+            generated_question = await _generate_single_question(
+                session=session,
+                section=section,
+                qid=qid,
+                difficulty=resolved_config.difficulty,
+                skills=skills,
+                existing_prompts=existing_prompts,
+                max_attempts=2,
+            )
             questions.append(generated_question)
             existing_prompts.append(generated_question.question)
 
@@ -366,8 +434,18 @@ async def transcribe_question_audio(
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
 
+    filename = file.filename or "recording.webm"
+    ext = ("." + filename.rsplit(".", 1)[-1].lower()) if "." in filename else ""
+    allowed_ext = {".webm", ".wav", ".mp3", ".mp4", ".m4a", ".ogg", ".flac", ".aac"}
+    ctype = (file.content_type or "audio/webm").lower()
+    if ext and ext not in allowed_ext and not ctype.startswith("audio/") and "webm" not in ctype:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported audio format '{ext}'. Supported: {', '.join(sorted(allowed_ext))}.",
+        )
+
     result = await colab_client.transcribe_audio(
-        filename=file.filename or "recording.webm",
+        filename=filename,
         content=audio_bytes,
         content_type=file.content_type or "audio/webm",
     )
@@ -641,8 +719,18 @@ async def transcribe_audio(session_id: str, file: UploadFile = File(...)):
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
 
+    filename = file.filename or "recording.webm"
+    ext = ("." + filename.rsplit(".", 1)[-1].lower()) if "." in filename else ""
+    allowed_ext = {".webm", ".wav", ".mp3", ".mp4", ".m4a", ".ogg", ".flac", ".aac"}
+    ctype = (file.content_type or "audio/webm").lower()
+    if ext and ext not in allowed_ext and not ctype.startswith("audio/") and "webm" not in ctype:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported audio format '{ext}'. Supported: {', '.join(sorted(allowed_ext))}.",
+        )
+
     result = await colab_client.transcribe_audio(
-        filename=file.filename or "recording.webm",
+        filename=filename,
         content=audio_bytes,
         content_type=file.content_type or "audio/webm",
     )

@@ -11,34 +11,34 @@ from services.colab_client import ColabClient
 
 WRITING_RUBRICS: Dict[str, List[Dict[str, Any]]] = {
     "essay": [
-        {"name": "Relevance & Thesis", "description": "Clear central argument directly addressing the prompt", "weight": 0.25},
-        {"name": "Structure & Coherence", "description": "Logical flow, transitions, and paragraph organization", "weight": 0.25},
-        {"name": "Clarity & Argumentation", "description": "Clear reasoning supported by concrete points", "weight": 0.25},
-        {"name": "Grammar & Mechanics", "description": "Correct grammar, vocabulary, and tone", "weight": 0.25},
+        {"name": "Relevance & Thesis", "description": "Clear central argument directly addressing the prompt", "weight": 25.0},
+        {"name": "Structure & Coherence", "description": "Logical flow, transitions, and paragraph organization", "weight": 25.0},
+        {"name": "Clarity & Argumentation", "description": "Clear reasoning supported by concrete points", "weight": 25.0},
+        {"name": "Grammar & Mechanics", "description": "Correct grammar, vocabulary, and tone", "weight": 25.0},
     ],
     "technical_explanation": [
-        {"name": "Technical Accuracy", "description": "Conceptually accurate explanation without misleading claims", "weight": 0.30},
-        {"name": "Audience Accessibility", "description": "Explains jargon clearly for a nontechnical reader using analogies", "weight": 0.30},
-        {"name": "Structure & Clarity", "description": "Step-by-step progression from intuition to detail", "weight": 0.25},
-        {"name": "Grammar & Conciseness", "description": "Clean, readable prose", "weight": 0.15},
+        {"name": "Technical Accuracy", "description": "Conceptually accurate explanation without misleading claims", "weight": 30.0},
+        {"name": "Audience Accessibility", "description": "Explains jargon clearly for a nontechnical reader using analogies", "weight": 30.0},
+        {"name": "Structure & Clarity", "description": "Step-by-step progression from intuition to detail", "weight": 25.0},
+        {"name": "Grammar & Conciseness", "description": "Clean, readable prose", "weight": 15.0},
     ],
     "creative_writing": [
-        {"name": "Originality & Creativity", "description": "Imaginative framing, voice, and narrative engagement", "weight": 0.35},
-        {"name": "Narrative Structure & Pacing", "description": "Cohesive arc, setting, and resolution", "weight": 0.25},
-        {"name": "Clarity & Imagery", "description": "Vivid, purposeful language and coherence", "weight": 0.25},
-        {"name": "Grammar & Craft", "description": "Controlled syntax and prose quality", "weight": 0.15},
+        {"name": "Originality & Creativity", "description": "Imaginative framing, voice, and narrative engagement", "weight": 35.0},
+        {"name": "Narrative Structure & Pacing", "description": "Cohesive arc, setting, and resolution", "weight": 25.0},
+        {"name": "Clarity & Imagery", "description": "Vivid, purposeful language and coherence", "weight": 25.0},
+        {"name": "Grammar & Craft", "description": "Controlled syntax and prose quality", "weight": 15.0},
     ],
     "workplace_problem": [
-        {"name": "Problem Framing & Relevance", "description": "Accurately identifies root causes and stakeholders", "weight": 0.25},
-        {"name": "Practical Action Plan", "description": "Concrete, feasible steps and trade-off awareness", "weight": 0.35},
-        {"name": "Structure & Clarity", "description": "Clear, organized communication", "weight": 0.20},
-        {"name": "Professional Tone & Grammar", "description": "Constructive, professional writing quality", "weight": 0.20},
+        {"name": "Problem Framing & Relevance", "description": "Accurately identifies root causes and stakeholders", "weight": 25.0},
+        {"name": "Practical Action Plan", "description": "Concrete, feasible steps and trade-off awareness", "weight": 35.0},
+        {"name": "Structure & Clarity", "description": "Clear, organized communication", "weight": 20.0},
+        {"name": "Professional Tone & Grammar", "description": "Constructive, professional writing quality", "weight": 20.0},
     ],
     "customer_response": [
-        {"name": "Empathy & Tone", "description": "Respectful, calm, customer-focused professionalism", "weight": 0.30},
-        {"name": "Resolution & Ownership", "description": "Clear next steps, accountability, and accuracy", "weight": 0.30},
-        {"name": "Clarity & Structure", "description": "Easy-to-follow response without ambiguity", "weight": 0.20},
-        {"name": "Grammar & Polish", "description": "Error-free business communication", "weight": 0.20},
+        {"name": "Empathy & Tone", "description": "Respectful, calm, customer-focused professionalism", "weight": 30.0},
+        {"name": "Resolution & Ownership", "description": "Clear next steps, accountability, and accuracy", "weight": 30.0},
+        {"name": "Clarity & Structure", "description": "Easy-to-follow response without ambiguity", "weight": 20.0},
+        {"name": "Grammar & Polish", "description": "Error-free business communication", "weight": 20.0},
     ],
 }
 
@@ -104,9 +104,9 @@ async def evaluate_coding(
 ) -> AssessmentEvaluation:
     """Evaluate coding solution using deterministic test results as primary evidence and Qwen for quality review."""
     llm_criteria_spec = [
-        {"name": "Algorithmic Efficiency", "weight": 0.20},
-        {"name": "Edge-Case Handling", "weight": 0.15},
-        {"name": "Code Readability", "weight": 0.15},
+        {"name": "Algorithmic Efficiency", "weight": 20.0},
+        {"name": "Edge-Case Handling", "weight": 15.0},
+        {"name": "Code Readability", "weight": 15.0},
     ]
 
     llm_raw = await colab_client.evaluate_coding_solution(
@@ -127,7 +127,7 @@ async def evaluate_coding(
             criterion="Functional Correctness",
             score=correctness_score,
             max_score=100.0,
-            weight=0.50,
+            weight=50.0,
             evidence=f"Passed {execution_result.passed_count}/{execution_result.total_count} deterministic test cases in isolated sandbox ({execution_result.sandbox_mode}).",
             notes=execution_result.error_message or "",
         )
@@ -140,7 +140,7 @@ async def evaluate_coding(
             criterion="Functional Correctness",
             score=None,
             max_score=100.0,
-            weight=0.50,
+            weight=50.0,
             evidence="Not executed — isolated code execution sandbox is unavailable.",
             notes=execution_result.error_message or "Configure CODE_SANDBOX_MODE and CODE_SANDBOX_URL to run deterministic test cases.",
         )
@@ -184,11 +184,11 @@ async def evaluate_hr_voice(
 ) -> AssessmentEvaluation:
     """Evaluate HR & Behavioral spoken response content and measurable speech characteristics."""
     criteria_spec = [
-        {"name": "Relevance to Question", "weight": 0.25},
-        {"name": "Clarity & Structure", "weight": 0.25},
-        {"name": "Completeness", "weight": 0.20},
-        {"name": "Use of Examples", "weight": 0.15},
-        {"name": "Communication Effectiveness", "weight": 0.15},
+        {"name": "Relevance to Question", "weight": 25.0},
+        {"name": "Clarity & Structure", "weight": 25.0},
+        {"name": "Completeness", "weight": 20.0},
+        {"name": "Use of Examples", "weight": 15.0},
+        {"name": "Communication Effectiveness", "weight": 15.0},
     ]
 
     llm_raw = await colab_client.evaluate_hr_response(
@@ -266,11 +266,11 @@ async def evaluate_architecture(
         )
 
     criteria_spec = [
-        {"name": "Required Components", "weight": 0.25},
-        {"name": "Component Naming Accuracy", "weight": 0.15},
-        {"name": "Component Relationships", "weight": 0.20},
-        {"name": "Data Flow Direction", "weight": 0.20},
-        {"name": "Architectural Correctness", "weight": 0.20},
+        {"name": "Required Components", "weight": 25.0},
+        {"name": "Component Naming Accuracy", "weight": 15.0},
+        {"name": "Component Relationships", "weight": 20.0},
+        {"name": "Data Flow Direction", "weight": 20.0},
+        {"name": "Architectural Correctness", "weight": 20.0},
     ]
 
     llm_raw = await colab_client.evaluate_architecture_diagram(
