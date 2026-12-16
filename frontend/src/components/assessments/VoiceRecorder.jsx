@@ -37,6 +37,14 @@ export default function VoiceRecorder({
   const cleanupAudio = () => {
     if (timerRef.current) clearInterval(timerRef.current)
     if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current)
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      try {
+        mediaRecorderRef.current.onstop = null
+        mediaRecorderRef.current.stop()
+      } catch {
+        // ignore
+      }
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop())
       streamRef.current = null

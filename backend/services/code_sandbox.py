@@ -316,7 +316,7 @@ class CodeSandboxService:
                         execution_status="sandbox_unavailable",
                         sandbox_mode="docker",
                         total_count=len(question.test_cases),
-                        error_message="Docker daemon is not running; start Docker Desktop to enable isolated Python execution.",
+                        error_message="  daemon is not running; start Docker Desktop to enable isolated Python execution.",
                     )
                 if proc.returncode != 0 and "unable to find image" in stderr_lower:
                     return CodeExecutionResult(

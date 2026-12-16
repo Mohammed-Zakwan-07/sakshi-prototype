@@ -37,6 +37,9 @@ export default function InstructionsPage() {
       streamRef.current.getTracks().forEach((t) => t.stop())
       streamRef.current = null
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null
+    }
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => {})
       audioCtxRef.current = null
@@ -174,8 +177,8 @@ export default function InstructionsPage() {
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-700">
             <h2 className="font-semibold text-slate-900">1. Four Assessment Sections</h2>
             <ul className="mt-2 list-disc space-y-1 pl-4">
-              <li><strong>Coding:</strong> Python solution editor with isolated execution.</li>
-              <li><strong>HR &amp; Behavioural:</strong> Spoken voice answer with active webcam.</li>
+              <li><strong>Coding:</strong> Python code submission evaluated via AI review.</li>
+              <li><strong>HR &amp; Behavioural:</strong> Spoken voice answer with live webcam.</li>
               <li><strong>System Architecture:</strong> Interactive diagram drawing canvas.</li>
               <li><strong>Written Expression:</strong> Structured written response.</li>
             </ul>
@@ -188,17 +191,17 @@ export default function InstructionsPage() {
             <ul className="mt-2 list-disc space-y-1 pl-4">
               <li>Each question has a server-enforced countdown timer (MM:SS).</li>
               <li>Refreshing the page does not reset your remaining time.</li>
-              <li>If time expires, your current draft is automatically finalised and advanced.</li>
+              <li>You may skip a question, or let expired timers auto-finalise.</li>
               <li>Answers cannot be changed after submission. Results appear only after completion.</li>
             </ul>
           </div>
 
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-700">
             <h2 className="flex items-center gap-1.5 font-semibold text-slate-900">
-              <Camera className="h-3.5 w-3.5" /> 3. Mandatory Camera &amp; Microphone
+              <Camera className="h-3.5 w-3.5" /> 3. HR-Only Camera &amp; Microphone
             </h2>
             <p className="mt-2">
-              Your webcam must remain active throughout the interview, and a working microphone is required for the HR &amp; Behavioural voice response. Camera observations remain strictly separate from answer scores.
+              Your webcam and microphone are required <strong>only during the HR &amp; Behavioural voice question</strong> and automatically turn off immediately after you submit, skip, or exit that question. Camera observations remain strictly separate from answer scores.
             </p>
           </div>
 

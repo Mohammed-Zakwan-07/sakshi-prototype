@@ -28,6 +28,7 @@ async def build_structured_report(
     evidence_notes: List[str] = []
     all_completed = True
 
+    skipped_questions: List[Dict[str, Any]] = []
     for cat in section_order:
         cat_planned = [q for q in planned_questions if q.get("assessment_type") == cat]
         cat_turns = [t for t in turns if t.get("assessment_type") == cat]
@@ -47,11 +48,22 @@ async def build_structured_report(
         cat_notes: List[str] = []
         has_uncertain = False
         has_partial = False
+        has_skipped = False
 
         for t in cat_turns:
             ev = t.get("evaluation") or {}
             t_status = ev.get("evaluation_status") or t.get("evaluation_status")
-            if t_status == "uncertain":
+            if t_status == "skipped":
+                has_skipped = True
+                skipped_questions.append(
+                    {
+                        "question_id": t.get("question_id"),
+                        "assessment_type": cat,
+                        "title": ASSESSMENT_TITLES[cat],
+                        "question": t.get("question"),
+                    }
+                )
+            elif t_status == "uncertain":
                 has_uncertain = True
             elif t_status in ("partial_static_review", "incomplete"):
                 has_partial = True
@@ -78,6 +90,10 @@ async def build_structured_report(
             cat_score: Optional[int] = None
             if answered_count == 0:
                 cat_notes.append("No responses submitted for this assessment category.")
+        elif has_skipped and not turn_scores:
+            all_completed = False
+            cat_status = "skipped"
+            cat_score = None
         elif has_uncertain and not turn_scores:
             all_completed = False
             cat_status = "uncertain"
@@ -186,6 +202,8 @@ async def build_structured_report(
         resume_job_suitability=resume_job_suitability,
         question_timings=question_timings,
         late_or_timed_out_count=late_or_timed_out_count,
+        skipped_count=len(skipped_questions),
+        skipped_questions=skipped_questions,
         monitoring_summary=session.get("monitoring_summary"),
         evidence_and_uncertainty_notes=list(dict.fromkeys(evidence_notes)),
         webcam_observations_excluded_from_scoring=True,

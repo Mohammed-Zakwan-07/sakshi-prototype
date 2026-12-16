@@ -1,14 +1,11 @@
 import { useEffect, useState } from 'react'
 import Editor from '@monaco-editor/react'
-import { Play, Send, AlertTriangle, Terminal } from 'lucide-react'
-import { api, extractApiError } from '../../api/client'
+import { Send, Terminal } from 'lucide-react'
 
 export default function CodeEditor({
-  sessionId,
   question,
   initialDraft,
   onDraftChange,
-  sandboxEnabled,
   submitting,
   onSubmit,
 }) {
@@ -17,15 +14,12 @@ export default function CodeEditor({
     `def ${question.function_name || 'solution'}():\n    # Write your Python solution here\n    pass\n`
 
   const [code, setCode] = useState(initialDraft?.code ?? defaultStarter)
-  const [running, setRunning] = useState(false)
-  const [execResult, setExecResult] = useState(null)
-  const [runError, setRunError] = useState(null)
+  const [submitError, setSubmitError] = useState(null)
   const [monacoFailed, setMonacoFailed] = useState(false)
 
   useEffect(() => {
     setCode(initialDraft?.code ?? defaultStarter)
-    setExecResult(null)
-    setRunError(null)
+    setSubmitError(null)
   }, [question.question_id])
 
   const handleCodeChange = (val) => {
@@ -34,34 +28,13 @@ export default function CodeEditor({
     onDraftChange?.({ code: next })
   }
 
-  const handleRunCode = async () => {
-    if (!code.trim()) {
-      setRunError('Please enter Python code before running.')
-      return
-    }
-    setRunning(true)
-    setRunError(null)
-    try {
-      const res = await api.post(`/api/sessions/${sessionId}/code/run`, {
-        question_id: question.question_id,
-        code,
-        language: 'python',
-      })
-      setExecResult(res.data)
-    } catch (err) {
-      setRunError(extractApiError(err))
-    } finally {
-      setRunning(false)
-    }
-  }
-
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (!code.trim()) {
-      setRunError('Please write your Python solution before submitting.')
+      setSubmitError('Please write your Python solution before submitting.')
       return
     }
-    setRunError(null)
+    setSubmitError(null)
     await onSubmit({
       question_id: question.question_id,
       assessment_type: 'coding',
@@ -74,15 +47,6 @@ export default function CodeEditor({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      {!sandboxEnabled && (
-        <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <div>
-            <strong>Code Execution Unavailable:</strong> Live code execution is currently disabled in this environment. You may write and submit your Python solution directly.
-          </div>
-        </div>
-      )}
-
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
@@ -137,15 +101,9 @@ export default function CodeEditor({
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3">
-          <button
-            type="button"
-            onClick={handleRunCode}
-            disabled={running || submitting}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50"
-          >
-            <Play className="h-3.5 w-3.5" />
-            {running ? 'Running...' : 'Run Code'}
-          </button>
+          <span className="text-xs text-slate-500">
+            Submission-only review: write your complete solution and submit before the timer ends.
+          </span>
 
           <button
             type="submit"
@@ -153,14 +111,14 @@ export default function CodeEditor({
             className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
             <Send className="h-4 w-4" />
-            {submitting ? 'Submitting Solution...' : 'Submit Solution'}
+            {submitting ? 'Submitting Code...' : 'Submit Code'}
           </button>
         </div>
       </div>
 
-      {runError && (
+      {submitError && (
         <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-          {runError}
+          {submitError}
         </div>
       )}
 
@@ -184,41 +142,6 @@ export default function CodeEditor({
               </div>
             ))}
           </div>
-        </div>
-      )}
-
-      {execResult && (
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Execution Status
-            </h3>
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                execResult.execution_status === 'executed' || execResult.execution_status === 'passed'
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : execResult.execution_status === 'sandbox_unavailable'
-                  ? 'bg-amber-100 text-amber-800'
-                  : 'bg-red-100 text-red-800'
-              }`}
-            >
-              {execResult.execution_status === 'executed'
-                ? 'Execution Completed'
-                : execResult.execution_status}
-            </span>
-          </div>
-
-          {execResult.error_message && (
-            <p className="mt-2 rounded bg-red-50 p-2.5 text-xs text-red-800">
-              {execResult.error_message}
-            </p>
-          )}
-
-          {execResult.stderr && (
-            <pre className="mt-2 overflow-x-auto rounded bg-slate-900 p-2.5 font-mono text-[11px] text-red-300">
-              {execResult.stderr}
-            </pre>
-          )}
         </div>
       )}
     </form>

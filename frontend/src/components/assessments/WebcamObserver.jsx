@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Camera, ShieldCheck, Eye, AlertCircle } from 'lucide-react'
 import { api } from '../../api/client'
 
@@ -46,11 +46,10 @@ function classifyLandmarks(landmarks) {
   }
 }
 
-export default function WebcamObserver({
-  sessionId,
-  questionId,
-  onCameraStatusChange,
-}) {
+const WebcamObserver = forwardRef(function WebcamObserver(
+  { sessionId, questionId, onCameraStatusChange },
+  ref
+) {
   const [permissionStatus, setPermissionStatus] = useState('Starting...')
   const [cameraOn, setCameraOn] = useState(false)
   const [latestSample, setLatestSample] = useState(null)
@@ -62,6 +61,7 @@ export default function WebcamObserver({
   const intervalRef = useRef(null)
   const bufferRef = useRef([])
   const questionIdRef = useRef(questionId)
+  const unmountedRef = useRef(false)
 
   useEffect(() => {
     questionIdRef.current = questionId
@@ -91,11 +91,28 @@ export default function WebcamObserver({
       intervalRef.current = null
     }
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop())
+      streamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop()
+        } catch {
+          // ignore
+        }
+      })
       streamRef.current = null
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null
+    }
     setCameraOn(false)
+    onCameraStatusChange?.(false)
   }
+
+  useImperativeHandle(ref, () => ({
+    stopAndCleanup: async () => {
+      await flushObservations()
+      stopCamera()
+    },
+  }))
 
   const initBrowserMediaPipe = async () => {
     try {
@@ -112,6 +129,10 @@ export default function WebcamObserver({
         runningMode: 'VIDEO',
         numFaces: 1,
       })
+      if (unmountedRef.current) {
+        landmarker.close?.()
+        return false
+      }
       landmarkerRef.current = landmarker
       return true
     } catch {
@@ -121,7 +142,7 @@ export default function WebcamObserver({
 
   const sampleOnce = async () => {
     const video = videoRef.current
-    if (!video || video.readyState < 2) return
+    if (!video || video.readyState < 2 || unmountedRef.current) return
 
     let event = null
     if (landmarkerRef.current) {
@@ -144,7 +165,7 @@ export default function WebcamObserver({
       canvas.height = 240
       canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height)
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.7))
-      if (blob) {
+      if (blob && !unmountedRef.current) {
         try {
           const fd = new FormData()
           fd.append('file', blob, 'obs.jpg')
@@ -161,7 +182,7 @@ export default function WebcamObserver({
       }
     }
 
-    if (event) {
+    if (event && !unmountedRef.current) {
       setLatestSample(event)
       bufferRef.current.push(event)
       if (bufferRef.current.length >= 3) {
@@ -181,14 +202,19 @@ export default function WebcamObserver({
     try {
       await api.post(`/api/sessions/${sessionId}/webcam-consent`, {
         consent_given: true,
-        reason: 'Mandatory interview webcam monitoring',
+        reason: 'HR behavioral webcam monitoring',
       })
       const stream = await navigator.mediaDevices.getUserMedia({ video: true })
+      if (unmountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
       streamRef.current = stream
       const videoTrack = stream.getVideoTracks()[0]
       if (videoTrack) {
         videoTrack.onended = () => {
           setCameraOn(false)
+          onCameraStatusChange?.(false)
           setPermissionStatus('Disconnected')
           setError('Webcam disconnected. Reconnect your camera and click Enable Camera.')
         }
@@ -202,19 +228,26 @@ export default function WebcamObserver({
       }
 
       if (intervalRef.current) clearInterval(intervalRef.current)
-      intervalRef.current = setInterval(sampleOnce, 1800)
+      if (!unmountedRef.current) {
+        intervalRef.current = setInterval(sampleOnce, 1800)
+      }
     } catch (err) {
       setCameraOn(false)
       setPermissionStatus('Denied')
       setError(
-        `Webcam access is mandatory throughout the interview (${err.message}). Please allow camera access and click Enable Camera.`
+        `Webcam access is required during this HR question (${err.message}). Please allow camera access and click Enable Camera.`
       )
     }
   }
 
   useEffect(() => {
+    unmountedRef.current = false
     startObservationCamera()
+    const handleUnload = () => stopCamera()
+    window.addEventListener('pagehide', handleUnload)
     return () => {
+      unmountedRef.current = true
+      window.removeEventListener('pagehide', handleUnload)
       flushObservations()
       stopCamera()
       if (landmarkerRef.current?.close) {
@@ -225,14 +258,14 @@ export default function WebcamObserver({
         }
       }
     }
-  }, [sessionId])
+  }, [sessionId, questionId])
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Eye className="h-4 w-4 text-slate-700" />
-          <h2 className="text-sm font-semibold text-slate-900">Webcam Monitoring (Mandatory)</h2>
+          <h2 className="text-sm font-semibold text-slate-900">HR Webcam Preview</h2>
         </div>
         <span
           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
@@ -247,10 +280,10 @@ export default function WebcamObserver({
       <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] leading-relaxed text-slate-600">
         <div className="flex items-center gap-1.5 font-semibold text-slate-800">
           <ShieldCheck className="h-3.5 w-3.5 text-slate-700" />
-          Monitoring &amp; Privacy Notice
+          HR Question Only
         </div>
         <p className="mt-1">
-          Camera presence and head orientation are monitored throughout the interview. Raw video is not stored, and observations remain separate from answer quality scoring.
+          Your camera turns on only for this HR question and turns off automatically once submitted, skipped, or timed out. Raw video is never stored.
         </p>
       </div>
 
@@ -294,4 +327,6 @@ export default function WebcamObserver({
       )}
     </div>
   )
-}
+})
+
+export default WebcamObserver

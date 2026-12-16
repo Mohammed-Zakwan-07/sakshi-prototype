@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Clock,
   ShieldAlert,
+  SkipForward,
 } from 'lucide-react'
 import { api, extractApiError, generatePlanSectionWise, getAuthToken } from '../api/client'
 import CodeEditor from '../components/assessments/CodeEditor'
@@ -56,9 +57,12 @@ export default function InterviewPage() {
   const [generatingPlan, setGeneratingPlan] = useState(false)
   const [planProgress, setPlanProgress] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [skipping, setSkipping] = useState(false)
+  const [skipConfirmOpen, setSkipConfirmOpen] = useState(false)
   const [finishing, setFinishing] = useState(false)
   const [error, setError] = useState(null)
 
+  const webcamRef = useRef(null)
   const clockOffsetMsRef = useRef(0)
   const timedOutQidRef = useRef(null)
   const draftRef = useRef({})
@@ -263,6 +267,7 @@ export default function InterviewPage() {
       setSubmitting(true)
       setError(null)
       try {
+        await webcamRef.current?.stopAndCleanup()
         const res = await api.post(`/api/sessions/${sessionId}/questions/${qid}/timeout`, {
           code: draftRef.current.code ?? null,
           written_text: draftRef.current.written_text ?? null,
@@ -360,6 +365,7 @@ export default function InterviewPage() {
     try {
       const qid = questionState.current_question.question_id
       const res = await api.post(`/api/sessions/${sessionId}/questions/${qid}/submit`, payload)
+      await webcamRef.current?.stopAndCleanup()
       setStatusNotice({
         type: res.data?.timing_status === 'late' ? 'timeout' : 'success',
         message: res.data?.status_message || 'Answer submitted successfully.',
@@ -380,6 +386,40 @@ export default function InterviewPage() {
       setError(extractApiError(err))
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const handleConfirmSkip = async () => {
+    if (!questionState?.current_question) return
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
+    const qid = questionState.current_question.question_id
+    setSkipping(true)
+    setError(null)
+    try {
+      await webcamRef.current?.stopAndCleanup()
+      const res = await api.post(`/api/sessions/${sessionId}/questions/${qid}/skip`)
+      setSkipConfirmOpen(false)
+      setStatusNotice({
+        type: 'timeout',
+        message: res.data?.status_message || 'Question skipped.',
+      })
+      draftRef.current = {}
+      timedOutQidRef.current = null
+      const [sessRes, qRes] = await Promise.all([
+        api.get(`/api/sessions/${sessionId}`),
+        api.get(`/api/sessions/${sessionId}/current-question`),
+      ])
+      setSession(sessRes.data)
+      setQuestionState(qRes.data)
+      if (qRes.data.question_timing?.server_now_iso && qRes.data.question_timing?.deadline_at) {
+        clockOffsetMsRef.current =
+          Date.parse(qRes.data.question_timing.server_now_iso) - Date.now()
+      }
+    } catch (err) {
+      setSkipConfirmOpen(false)
+      setError(extractApiError(err))
+    } finally {
+      setSkipping(false)
     }
   }
 
@@ -551,8 +591,20 @@ export default function InterviewPage() {
 
       {/* Active Assessment Workspace */}
       {currentQuestion && !isComplete && (
-        <div className="grid gap-6 lg:grid-cols-3">
-          <div className="space-y-6 lg:col-span-2">
+        <div
+          className={
+            currentQuestion.assessment_type === 'hr_behavioral'
+              ? 'grid gap-6 lg:grid-cols-3'
+              : 'space-y-6'
+          }
+        >
+          <div
+            className={
+              currentQuestion.assessment_type === 'hr_behavioral'
+                ? 'space-y-6 lg:col-span-2'
+                : 'space-y-6'
+            }
+          >
             <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -563,11 +615,22 @@ export default function InterviewPage() {
                     {currentQuestion.topic} • {currentQuestion.difficulty}
                   </span>
                 </div>
-                <span className="text-xs font-medium text-slate-500">{meta?.badge}</span>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs font-medium text-slate-500">{meta?.badge}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSkipConfirmOpen(true)}
+                    disabled={submitting || skipping}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <SkipForward className="h-3.5 w-3.5" />
+                    Skip Question
+                  </button>
+                </div>
               </div>
 
-              <h2 className="mt-4 text-base font-medium leading-relaxed text-slate-900">
-                {currentQuestion.question}
+              <h2 className="mt-4 whitespace-pre-wrap text-base font-medium leading-relaxed text-slate-900">
+                {String(currentQuestion.question || '').replace(/\\n/g, '\n')}
               </h2>
             </div>
 
@@ -577,20 +640,20 @@ export default function InterviewPage() {
                 question={currentQuestion}
                 initialDraft={questionState.draft}
                 onDraftChange={(patch) => handleDraftChange(currentQuestion.question_id, patch)}
-                sandboxEnabled={Boolean(questionState.code_sandbox_enabled)}
-                submitting={submitting}
+                submitting={submitting || skipping}
                 onSubmit={handleSubmitAssessment}
               />
             )}
 
             {currentQuestion.assessment_type === 'hr_behavioral' && (
               <VoiceRecorder
+                key={currentQuestion.question_id}
                 sessionId={sessionId}
                 question={currentQuestion}
                 initialDraft={questionState.draft}
                 onDraftChange={(patch) => handleDraftChange(currentQuestion.question_id, patch)}
                 cameraActive={cameraActive}
-                submitting={submitting}
+                submitting={submitting || skipping}
                 onSubmit={handleSubmitAssessment}
               />
             )}
@@ -599,7 +662,7 @@ export default function InterviewPage() {
               <DiagramCanvas
                 sessionId={sessionId}
                 question={currentQuestion}
-                submitting={submitting}
+                submitting={submitting || skipping}
                 onSubmit={handleSubmitAssessment}
               />
             )}
@@ -609,18 +672,52 @@ export default function InterviewPage() {
                 question={currentQuestion}
                 initialDraft={questionState.draft}
                 onDraftChange={(patch) => handleDraftChange(currentQuestion.question_id, patch)}
-                submitting={submitting}
+                submitting={submitting || skipping}
                 onSubmit={handleSubmitAssessment}
               />
             )}
           </div>
 
-          <div>
-            <WebcamObserver
-              sessionId={sessionId}
-              questionId={currentQuestion.question_id}
-              onCameraStatusChange={setCameraActive}
-            />
+          {currentQuestion.assessment_type === 'hr_behavioral' && (
+            <div>
+              <WebcamObserver
+                key={currentQuestion.question_id}
+                ref={webcamRef}
+                sessionId={sessionId}
+                questionId={currentQuestion.question_id}
+                onCameraStatusChange={setCameraActive}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Skip Question Confirmation Modal */}
+      {skipConfirmOpen && currentQuestion && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-lg">
+            <h3 className="text-base font-semibold text-slate-900">Skip This Question?</h3>
+            <p className="mt-2 text-sm text-slate-600">
+              Are you sure you want to skip <strong>{meta?.title}</strong>? Skipped questions receive no score and cannot be revisited.
+            </p>
+            <div className="mt-5 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setSkipConfirmOpen(false)}
+                disabled={skipping}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSkip}
+                disabled={skipping}
+                className="rounded-lg bg-red-600 px-4 py-2 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {skipping ? 'Skipping...' : 'Confirm Skip'}
+              </button>
+            </div>
           </div>
         </div>
       )}

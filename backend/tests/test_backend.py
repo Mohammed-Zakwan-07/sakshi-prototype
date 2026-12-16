@@ -1225,9 +1225,11 @@ def test_candidate_auth_isolation_timers_monitoring_and_score_hiding(client, mon
     cq1_refresh = anon.get(f"/api/sessions/{sid1}/current-question", headers=h1).json()
     assert cq1_refresh["question_timing"]["deadline_at"] == deadline_first
 
-    # Draft save & code run hides test pass/fail counts
+    # Draft save & code run disabled cleanly for candidate submission-only coding
     assert anon.post(f"/api/sessions/{sid1}/questions/q_001/draft", headers=h1, json={"code": "def sum_pair(n,t):\n pass"}).status_code == 200
     run_res = anon.post(f"/api/sessions/{sid1}/code/run", headers=h1, json={"question_id": "q_001", "code": "def sum_pair(n,t):\n pass"}).json()
+    assert run_res["execution_enabled"] is False
+    assert run_res["execution_status"] == "sandbox_unavailable"
     assert run_res["test_results"] == []
     assert run_res["passed_count"] == 0
 
@@ -1342,6 +1344,234 @@ def test_candidate_auth_isolation_timers_monitoring_and_score_hiding(client, mon
     # Logout invalidates token
     assert anon.post("/api/auth/logout", headers=h1).status_code == 200
     assert anon.get("/api/auth/me", headers=h1).status_code == 401
+
+
+@pytest.mark.anyio
+async def test_diagram_penalty_coding_static_review_and_written_validation():
+    """Verify random/irrelevant diagrams are penalised, boilerplate coding scores 0, and writing metadata leakage is rejected."""
+    from schemas.interview import DiagramInterpretation
+    from services.evaluators import evaluate_architecture
+
+    arch_q = AssessmentQuestion(
+        question_id="q_arch",
+        assessment_type="architecture",
+        required_input_type="diagram",
+        question="Design a URL shortener architecture.",
+        expected_components=["API Gateway", "Key Generator", "Database", "Cache"],
+        expected_relationships=["API Gateway -> Cache", "API Gateway -> Database"],
+    )
+    mock_client = ColabClient(base_url="https://example.ngrok-free.app", api_key="k")
+
+    # 1. Random / non-architectural drawing -> 0/100
+    random_diag = DiagramInterpretation(
+        is_meaningful_diagram=False,
+        visual_evidence="Random squiggly lines with no labels.",
+        components_detected=[],
+        relationships_detected=[],
+        confidence="low",
+        uncertainty_reason="No technical components present.",
+    )
+    ev_random = await evaluate_architecture(arch_q, random_diag, "Systems", mock_client)
+    assert ev_random.total_score == 0
+    assert ev_random.evaluation_status == "completed"
+
+    # 2. Irrelevant drawing (model tries to inflate score to 88) -> capped by coverage grounding
+    mock_client.evaluate_architecture_diagram = AsyncMock(
+        return_value={
+            "criterion_scores": [
+                {"criterion": "Required Components", "score": 90, "evidence": "Boxes drawn", "notes": ""},
+                {"criterion": "Component Naming Accuracy", "score": 88, "evidence": "Labels present", "notes": ""},
+                {"criterion": "Component Relationships", "score": 85, "evidence": "Some lines", "notes": ""},
+                {"criterion": "Data Flow Direction", "score": 88, "evidence": "Flow", "notes": ""},
+                {"criterion": "Architectural Correctness", "score": 90, "evidence": "Good", "notes": ""},
+            ],
+            "feedback": "Looks nice.",
+            "strengths": ["Neat"],
+            "improvements": [],
+        }
+    )
+    irrelevant_diag = DiagramInterpretation(
+        is_meaningful_diagram=True,
+        components_detected=["Random Box", "Doodle"],
+        relationships_detected=[],
+        confidence="medium",
+    )
+    ev_irrel = await evaluate_architecture(arch_q, irrelevant_diag, "Systems", mock_client)
+    assert ev_irrel.total_score is not None and ev_irrel.total_score <= 25
+
+    # 3. Submission-only coding: boilerplate rejected with 0; valid code scored statically
+    code_q = AssessmentQuestion(
+        question_id="q_code",
+        assessment_type="coding",
+        required_input_type="code",
+        question="Return sum of list.",
+        starter_code="def total(nums):\n    pass",
+    )
+    ev_stub = await evaluate_coding(
+        code_q,
+        "def total(nums):\n    pass",
+        CodeExecutionResult(execution_enabled=False, execution_status="sandbox_unavailable", sandbox_mode="disabled"),
+        "Python",
+        mock_client,
+        submission_only=True,
+    )
+    assert ev_stub.total_score == 0
+
+    mock_client.evaluate_coding_solution = AsyncMock(
+        return_value={
+            "criterion_scores": [
+                {"criterion": "AI-Estimated Logic & Requirement Coverage", "score": 90, "evidence": "Uses sum(nums)", "notes": ""},
+                {"criterion": "Syntax & Edge-Case Handling", "score": 80, "evidence": "Valid Python", "notes": ""},
+                {"criterion": "Algorithmic Complexity", "score": 90, "evidence": "O(n) time", "notes": ""},
+                {"criterion": "Code Readability & Structure", "score": 85, "evidence": "Clean function", "notes": ""},
+            ],
+            "feedback": "Accurate static implementation.",
+            "strengths": ["Concise O(n) loop"],
+            "improvements": ["Add type hints"],
+        }
+    )
+    ev_good_code = await evaluate_coding(
+        code_q,
+        "def total(nums):\n    return sum(nums)",
+        CodeExecutionResult(execution_enabled=False, execution_status="sandbox_unavailable", sandbox_mode="disabled"),
+        "Python",
+        mock_client,
+        submission_only=True,
+    )
+    assert ev_good_code.evaluation_status == "completed"
+    assert ev_good_code.total_score == 86
+    assert "not executed" in ev_good_code.uncertainty_notes[0].lower()
+
+    # 4. Written question completeness rejects raw JSON leakage and architecture inside creative_writing
+    bad_json_q = AssessmentQuestion(
+        question_id="q_w1",
+        assessment_type="written_expression",
+        required_input_type="text",
+        question='Write a story {"rubric": [{"name": "Clarity", "weight": 100}]}',
+        writing_subtype="creative_writing",
+    )
+    with pytest.raises(ValueError, match="metadata leakage"):
+        main._validate_generated_question_completeness(bad_json_q)
+
+    bad_subtype_q = AssessmentQuestion(
+        question_id="q_w2",
+        assessment_type="written_expression",
+        required_input_type="text",
+        question="Draw a system architecture diagram for microservices.",
+        writing_subtype="creative_writing",
+    )
+    with pytest.raises(ValueError, match="Creative writing"):
+        main._validate_generated_question_completeness(bad_subtype_q)
+
+
+def test_skip_question_workflow_and_duplicate_guards(client, monkeypatch):
+    """Verify Skip Question stops timer, awards no score, prevents duplicate skip/submit, and appears in final report."""
+    mock_client = ColabClient(base_url="https://example.ngrok-free.app", api_key="test-key")
+
+    async def fake_gen_q(**kwargs):
+        sec = kwargs["assessment_type"]
+        if sec == "coding":
+            return {
+                "question": "Implement double(x).",
+                "topic": "Basics",
+                "difficulty": "easy",
+                "time_limit_seconds": 300,
+                "function_name": "double",
+                "starter_code": "def double(x):\n    pass",
+                "test_cases": [{"input": "[2]", "expected_output": "4", "description": "d"}],
+                "rubric": [{"name": "Logic", "description": "Correct", "weight": 100}],
+            }
+        return {
+            "question": "Tell me about teamwork.",
+            "topic": "Teamwork",
+            "difficulty": "easy",
+            "time_limit_seconds": 300,
+            "rubric": [{"name": "Clarity", "description": "Clear", "weight": 100}],
+        }
+
+    mock_client.generate_assessment_question = fake_gen_q
+    mock_client.evaluate_hr_response = AsyncMock(
+        return_value={
+            "criterion_scores": [
+                {"criterion": "Relevance to Question", "score": 80, "evidence": "On topic", "notes": ""},
+                {"criterion": "Clarity & Structure", "score": 80, "evidence": "Clear", "notes": ""},
+                {"criterion": "Completeness", "score": 80, "evidence": "Complete", "notes": ""},
+                {"criterion": "Use of Examples", "score": 80, "evidence": "Example given", "notes": ""},
+                {"criterion": "Communication Effectiveness", "score": 80, "evidence": "Clear", "notes": ""},
+            ],
+            "feedback": "Good response.",
+            "strengths": ["Clear"],
+            "improvements": ["More detail"],
+        }
+    )
+    mock_client.synthesize_structured_report = AsyncMock(
+        return_value={
+            "summary": "Candidate skipped coding and completed HR.",
+            "technical_feedback": "Coding was skipped.",
+            "communication_feedback": "Clear HR response.",
+            "missing_skills": [],
+            "strengths": ["Communication"],
+            "areas_for_improvement": ["Complete coding section"],
+        }
+    )
+    monkeypatch.setattr(main, "colab_client", mock_client)
+
+    anon = TestClient(main.app)
+    tok = anon.post("/api/auth/login", json={"identifier": "cand_002", "password": "Candidate@123"}).json()["token"]
+    h = {"Authorization": f"Bearer {tok}"}
+
+    sid = anon.post("/api/candidate/start", headers=h).json()["session_id"]
+    # Use internal helper to create a 2-question plan (coding + hr)
+    plan_res = client.post(
+        f"/api/sessions/{sid}/plan",
+        json={"section_order": ["coding", "hr_behavioral"], "section_counts": {"coding": 1, "hr_behavioral": 1}, "difficulty": "easy"},
+    )
+    assert plan_res.status_code == 200
+
+    # Start q_001 and skip it
+    cq1 = anon.get(f"/api/sessions/{sid}/current-question", headers=h).json()
+    assert cq1["current_question"]["question_id"] == "q_001"
+    skip1 = anon.post(f"/api/sessions/{sid}/questions/q_001/skip", headers=h)
+    assert skip1.status_code == 200
+    assert skip1.json()["timing_status"] == "skipped"
+    assert skip1.json()["status_message"] == "Question skipped."
+
+    # Duplicate skip or submit on q_001 rejected with 409
+    assert anon.post(f"/api/sessions/{sid}/questions/q_001/skip", headers=h).status_code == 409
+    assert anon.post(
+        f"/api/sessions/{sid}/questions/q_001/submit",
+        headers=h,
+        json={"question_id": "q_001", "assessment_type": "coding", "input_type": "code", "code": "def double(x): return x*2"},
+    ).status_code == 409
+
+    # Refresh advances to q_002
+    cq2 = anon.get(f"/api/sessions/{sid}/current-question", headers=h).json()
+    assert cq2["current_question"]["question_id"] == "q_002"
+
+    # Complete HR question
+    sub2 = anon.post(
+        f"/api/sessions/{sid}/questions/q_002/submit",
+        headers=h,
+        json={
+            "question_id": "q_002",
+            "assessment_type": "hr_behavioral",
+            "input_type": "voice",
+            "transcript": "I collaborated closely with my team to deliver on schedule.",
+            "webcam_active": True,
+        },
+    )
+    assert sub2.status_code == 200
+
+    # Final report reflects skipped coding question with no fabricated score
+    rep = anon.post(f"/api/sessions/{sid}/structured-report", headers=h)
+    assert rep.status_code == 200
+    rep_data = rep.json()
+    assert rep_data["skipped_count"] == 1
+    assert rep_data["categories"][0]["status"] == "skipped"
+    assert rep_data["categories"][0]["score"] is None
+    assert rep_data["categories"][1]["status"] == "completed"
+    assert rep_data["categories"][1]["score"] == 80
+
 
 
 

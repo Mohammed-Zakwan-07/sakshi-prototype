@@ -225,6 +225,7 @@ def _finalize_question_timing(
     question: AssessmentQuestion,
     submitted_at: datetime,
     force_timeout: bool = False,
+    override_status: Optional[str] = None,
 ) -> str:
     qid = question.question_id
     timings = dict(session.get("question_timings") or {})
@@ -236,7 +237,9 @@ def _finalize_question_timing(
     started_dt = datetime.fromisoformat(rec["started_at"])
     deadline_dt = datetime.fromisoformat(rec["deadline_at"])
     elapsed = max(0.0, round((submitted_at - started_dt).total_seconds(), 1))
-    if force_timeout:
+    if override_status:
+        timing_status = override_status
+    elif force_timeout:
         timing_status = "timed_out"
     elif submitted_at > deadline_dt:
         timing_status = "late"
@@ -490,6 +493,11 @@ async def analyze_session(session_id: str, request: Request):
 
 def _validate_generated_question_completeness(q: AssessmentQuestion) -> None:
     """Verify category-specific structural requirements without inventing missing fields."""
+    q_text = (q.question or "").strip()
+    q_low = q_text.lower()
+    for marker in ('"rubric"', '"word_limit"', '"time_limit_seconds"', '"difficulty":', '{"question"', "```json", "```"):
+        if marker in q_low or (q_text.startswith("{") and q_text.endswith("}")):
+            raise ValueError(f"Generated question contains raw JSON or metadata leakage ({marker}).")
     if q.assessment_type == "coding":
         if not q.test_cases:
             raise ValueError("Coding question must include at least one test case.")
@@ -501,6 +509,10 @@ def _validate_generated_question_completeness(q: AssessmentQuestion) -> None:
     elif q.assessment_type == "written_expression":
         if not q.writing_subtype:
             raise ValueError("Written expression question must specify writing_subtype.")
+        if q.writing_subtype == "creative_writing":
+            arch_terms = ("architecture diagram", "draw a diagram", "system architecture", "expected_components", "microservices diagram")
+            if any(t in q_low for t in arch_terms):
+                raise ValueError("Creative writing prompt must not ask for a system architecture diagram.")
 
 
 class SingleQuestionPlanRequest(BaseModel):
@@ -772,8 +784,8 @@ async def get_current_question(session_id: str, request: Request):
         "question_timing": timing_info,
         "draft": draft_info,
         "completed_question_ids": sorted(answered_ids),
-        "code_sandbox_enabled": code_sandbox.mode != "disabled",
-        "code_sandbox_mode": code_sandbox.mode if actor_type != "candidate" else "sandbox",
+        "code_sandbox_enabled": False if actor_type == "candidate" else (code_sandbox.mode != "disabled"),
+        "code_sandbox_mode": "submission_only" if actor_type == "candidate" else code_sandbox.mode,
     }
 
 
@@ -786,23 +798,19 @@ async def run_coding_tests(session_id: str, payload: CodeRunRequest, request: Re
             status_code=400,
             detail=f"Code execution is only allowed for 'coding' questions, not '{question.assessment_type}'.",
         )
-    res = await code_sandbox.execute_python(payload.code, question)
     if actor_type == "candidate":
-        neutral_status = (
-            "executed" if res.execution_status in ("passed", "failed") else res.execution_status
-        )
         return CodeExecutionResult(
-            execution_enabled=res.execution_enabled,
-            execution_status=neutral_status,
-            sandbox_mode="sandbox",
+            execution_enabled=False,
+            execution_status="sandbox_unavailable",
+            sandbox_mode="disabled",
             passed_count=0,
             total_count=0,
             test_results=[],
             stdout="",
-            stderr=res.stderr if res.execution_status == "error" else "",
-            error_message=res.error_message,
+            stderr="",
+            error_message="Live code execution is disabled. Submit your Python solution for AI static code review.",
         )
-    return res
+    return await code_sandbox.execute_python(payload.code, question)
 
 
 @app.post("/api/sessions/{session_id}/questions/{question_id}/audio", response_model=TranscriptionResponse)
@@ -939,6 +947,7 @@ async def _evaluate_and_save_turn(
     written_text: Optional[str],
     timing_status: str,
     allow_empty_timeout: bool = False,
+    submission_only_coding: bool = False,
 ) -> Dict[str, Any]:
     session_id = session["id"]
     if allow_empty_timeout:
@@ -986,13 +995,23 @@ async def _evaluate_and_save_turn(
     if question.assessment_type == "coding":
         if not code or not code.strip():
             raise HTTPException(status_code=400, detail="Code submission cannot be empty.")
-        exec_res = await code_sandbox.execute_python(code, question)
+        if submission_only_coding:
+            exec_res = CodeExecutionResult(
+                execution_enabled=False,
+                execution_status="sandbox_unavailable",
+                sandbox_mode="disabled",
+                passed_count=0,
+                total_count=0,
+            )
+        else:
+            exec_res = await code_sandbox.execute_python(code, question)
         evaluation = await evaluate_coding(
             question=question,
             code=code,
             execution_result=exec_res,
             jd_text=session["jd_text"],
             colab_client=colab_client,
+            submission_only=submission_only_coding,
         )
         answer_summary = code
         diagram_summary = None
@@ -1126,6 +1145,7 @@ async def timeout_structured_question(
             written_text=written_text,
             timing_status=timing_status,
             allow_empty_timeout=True,
+            submission_only_coding=(actor_type == "candidate"),
         )
     except ValueError:
         # If draft evaluation fails at timeout boundary, record incomplete timed-out turn rather than losing advance
@@ -1153,6 +1173,66 @@ async def timeout_structured_question(
     return turn
 
 
+@app.post("/api/sessions/{session_id}/questions/{question_id}/skip")
+async def skip_structured_question(
+    session_id: str,
+    question_id: str,
+    request: Request,
+):
+    skipped_at = datetime.now(timezone.utc)
+    session, actor_type, _ = _authorize_session(session_id, request)
+    question = _find_plan_question(session, question_id)
+
+    already = next((t for t in session.get("turns", []) if t.get("question_id") == question_id), None)
+    if already:
+        raise HTTPException(
+            status_code=409,
+            detail="This question has already been completed or skipped.",
+        )
+
+    timing_status = _finalize_question_timing(
+        session, question, skipped_at, override_status="skipped"
+    )
+    skipped_eval = {
+        "assessment_type": question.assessment_type,
+        "question_id": question_id,
+        "criterion_scores": [],
+        "supporting_evidence": {"skipped": True},
+        "total_score": None,
+        "max_score": 100,
+        "feedback": "Question skipped by candidate. No evaluation or score was generated.",
+        "strengths": [],
+        "improvements": [],
+        "evaluation_status": "skipped",
+        "evaluation_method": "Skipped by Candidate",
+        "uncertainty_notes": ["Question was skipped by the candidate; no score awarded."],
+    }
+    turn = db.add_turn(
+        session_id=session_id,
+        question=question.question,
+        topic=question.topic,
+        answer="[Skipped by candidate]",
+        diagram_analysis=None,
+        evaluation=skipped_eval,
+        question_id=question_id,
+        assessment_type=question.assessment_type,
+        required_input_type=question.required_input_type,
+        question_metadata=question.model_dump(),
+        answer_payload={"skipped": True},
+        evaluation_status="skipped",
+        timing_status=timing_status,
+    )
+    if actor_type == "candidate":
+        return {
+            "id": turn["id"],
+            "question_id": question_id,
+            "assessment_type": question.assessment_type,
+            "timing_status": "skipped",
+            "status_message": "Question skipped.",
+        }
+    return turn
+
+
 @app.post("/api/sessions/{session_id}/questions/{question_id}/submit")
 async def submit_structured_answer(
     session_id: str,
@@ -1164,6 +1244,14 @@ async def submit_structured_answer(
     submitted_at = datetime.now(timezone.utc)
     session, actor_type, _ = _authorize_session(session_id, request)
     question = _find_plan_question(session, question_id)
+
+    if actor_type == "candidate":
+        already = next((t for t in session.get("turns", []) if t.get("question_id") == question_id), None)
+        if already:
+            raise HTTPException(
+                status_code=409,
+                detail="This question has already been submitted or skipped.",
+            )
 
     if payload.question_id != question.question_id:
         raise HTTPException(status_code=400, detail="Path question_id does not match payload question_id.")
@@ -1214,6 +1302,7 @@ async def submit_structured_answer(
             written_text=payload.written_text,
             timing_status=timing_status,
             allow_empty_timeout=False,
+            submission_only_coding=(actor_type == "candidate"),
         )
     except ValueError as exc:
         raise HTTPException(

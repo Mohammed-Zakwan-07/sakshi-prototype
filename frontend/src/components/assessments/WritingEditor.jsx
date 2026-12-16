@@ -53,12 +53,17 @@ export default function WritingEditor({
   return (
     <form onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <FileText className="h-4 w-4 text-slate-600" />
           <span className="text-sm font-semibold text-slate-900">Written Response</span>
           <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
             {subtypeLabel}
           </span>
+          {question.time_limit_seconds && (
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs text-slate-600">
+              Time Limit: {Math.round(question.time_limit_seconds / 60)} min
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-3 text-xs text-slate-500">

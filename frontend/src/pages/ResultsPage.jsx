@@ -159,6 +159,8 @@ export default function ResultsPage() {
                   className={`rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ${
                     cat.status === 'completed'
                       ? 'bg-emerald-100 text-emerald-800'
+                      : cat.status === 'skipped'
+                      ? 'bg-slate-200 text-slate-700'
                       : 'bg-amber-100 text-amber-800'
                   }`}
                 >
@@ -289,7 +291,8 @@ export default function ResultsPage() {
               Question Timing Summary
             </h2>
             <span className="text-xs font-medium text-slate-600">
-              Late / Timed Out: <strong>{report.late_or_timed_out_count ?? 0}</strong>
+              Late / Timed Out: <strong>{report.late_or_timed_out_count ?? 0}</strong> • Skipped:{' '}
+              <strong>{report.skipped_count ?? 0}</strong>
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-500">

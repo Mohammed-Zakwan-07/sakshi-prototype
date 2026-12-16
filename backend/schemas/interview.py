@@ -283,6 +283,8 @@ class SpeechMetrics(BaseModel):
 
 
 class DiagramInterpretation(BaseModel):
+    is_meaningful_diagram: Optional[bool] = None
+    visual_evidence: str = ""
     components_detected: List[str] = []
     relationships_detected: List[str] = []
     data_flow_direction: str = ""
@@ -315,6 +317,7 @@ class AssessmentEvaluation(BaseModel):
         "partial_static_review",
         "uncertain",
         "incomplete",
+        "skipped",
         "failed",
     ] = "completed"
     evaluation_method: str
@@ -426,7 +429,7 @@ class WebcamObservationSummary(BaseModel):
 class CategoryReportSection(BaseModel):
     assessment_type: AssessmentType
     title: str
-    status: Literal["completed", "partial", "uncertain", "incomplete"]
+    status: Literal["completed", "partial", "uncertain", "incomplete", "skipped"]
     score: Optional[int] = Field(default=None, ge=0, le=100)
     max_score: int = 100
     questions_answered: int = 0
@@ -454,6 +457,8 @@ class StructuredFinalReport(BaseModel):
     resume_job_suitability: Optional[Dict[str, Any]] = None
     question_timings: List[Dict[str, Any]] = []
     late_or_timed_out_count: int = 0
+    skipped_count: int = 0
+    skipped_questions: List[Dict[str, Any]] = []
     monitoring_summary: Optional[Dict[str, Any]] = None
     evidence_and_uncertainty_notes: List[str] = []
     webcam_observations_excluded_from_scoring: bool = True

@@ -95,14 +95,123 @@ def _validate_llm_criteria(
     return validated
 
 
+def _is_boilerplate_or_empty_code(code: str, starter_code: Optional[str]) -> bool:
+    stripped = (code or "").strip()
+    if not stripped:
+        return True
+    if starter_code and stripped == starter_code.strip():
+        return True
+    meaningful_lines = []
+    for raw_line in stripped.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("def ") and line.endswith(":"):
+            continue
+        if line in ("pass", "...", "return None", "return"):
+            continue
+        meaningful_lines.append(line)
+    return len(meaningful_lines) == 0
+
+
 async def evaluate_coding(
     question: AssessmentQuestion,
     code: str,
     execution_result: CodeExecutionResult,
     jd_text: str,
     colab_client: ColabClient,
+    submission_only: bool = False,
 ) -> AssessmentEvaluation:
-    """Evaluate coding solution using deterministic test results as primary evidence and Qwen for quality review."""
+    """Evaluate coding solution via static AI review (submission-only) or deterministic sandbox + AI."""
+    if _is_boilerplate_or_empty_code(code, question.starter_code):
+        zero_criteria = [
+            CriterionScore(
+                criterion="AI-Estimated Logic & Requirement Coverage" if submission_only else "Functional Correctness",
+                score=0.0,
+                max_score=100.0,
+                weight=50.0,
+                evidence="Submitted code contains only boilerplate/pass statements with no functional implementation.",
+                notes="Empty or stub-only submission.",
+            ),
+            CriterionScore(
+                criterion="Syntax & Edge-Case Handling" if submission_only else "Code Readability",
+                score=0.0,
+                max_score=100.0,
+                weight=50.0,
+                evidence="No substantive solution statements observed.",
+                notes="",
+            ),
+        ]
+        return AssessmentEvaluation(
+            assessment_type="coding",
+            question_id=question.question_id,
+            criterion_scores=zero_criteria,
+            supporting_evidence={
+                "execution_enabled": False,
+                "execution_status": "not_executed",
+                "code_line_count": len(code.splitlines()),
+                "boilerplate_only": True,
+            },
+            total_score=0,
+            max_score=100,
+            feedback="Submitted code contains only starter/placeholder code and no working solution.",
+            strengths=[],
+            improvements=["Implement the required function logic before submitting."],
+            evaluation_status="completed",
+            evaluation_method="AI Static Code Review (Rejected Stub/Empty Submission)",
+            uncertainty_notes=["Correctness is AI-estimated via static code review; code was not executed."],
+        )
+
+    if submission_only:
+        static_criteria_spec = (
+            [{"name": r.name, "weight": float(r.weight)} for r in question.rubric]
+            if question.rubric
+            else [
+                {"name": "AI-Estimated Logic & Requirement Coverage", "weight": 35.0},
+                {"name": "Syntax & Edge-Case Handling", "weight": 25.0},
+                {"name": "Algorithmic Complexity", "weight": 20.0},
+                {"name": "Code Readability & Structure", "weight": 20.0},
+            ]
+        )
+        llm_raw = await colab_client.evaluate_coding_solution(
+            question=question.question,
+            code=code,
+            execution_summary={
+                "execution_enabled": False,
+                "mode": "submission_only_static_ai_review",
+                "note": "No runtime execution performed; evaluate purely from submitted Python code.",
+            },
+            jd_text=jd_text,
+            criteria=[c["name"] for c in static_criteria_spec],
+        )
+        criteria = _validate_llm_criteria(llm_raw, static_criteria_spec)
+        for c in criteria:
+            if not c.evidence:
+                c.evidence = "No specific code evidence cited by reviewer."
+                c.score = min(c.score or 0.0, 50.0)
+        total_score = _weighted_total(criteria)
+        return AssessmentEvaluation(
+            assessment_type="coding",
+            question_id=question.question_id,
+            criterion_scores=criteria,
+            supporting_evidence={
+                "execution_enabled": False,
+                "execution_status": "not_executed",
+                "submitted_code": code,
+                "code_line_count": len(code.splitlines()),
+            },
+            total_score=total_score,
+            max_score=100,
+            feedback=str(llm_raw.get("feedback", "")).strip() or "Static AI code review completed.",
+            strengths=[str(s) for s in llm_raw.get("strengths", [])],
+            improvements=[str(i) for i in llm_raw.get("improvements", [])],
+            evaluation_status="completed",
+            evaluation_method="AI Static Code Review (Qwen2.5-3B-Instruct; Not Executed)",
+            uncertainty_notes=[
+                "Correctness is AI-estimated via static code review; code was not executed in a live runtime or against automated tests."
+            ],
+        )
+
     llm_criteria_spec = [
         {"name": "Algorithmic Efficiency", "weight": 20.0},
         {"name": "Edge-Case Handling", "weight": 15.0},
@@ -235,6 +344,50 @@ async def evaluate_architecture(
     colab_client: ColabClient,
 ) -> AssessmentEvaluation:
     """Evaluate system/compiler architecture diagram against question-specific expected components & relationships."""
+    criteria_spec = [
+        {"name": "Required Components", "weight": 25.0},
+        {"name": "Component Naming Accuracy", "weight": 15.0},
+        {"name": "Component Relationships", "weight": 20.0},
+        {"name": "Data Flow Direction", "weight": 20.0},
+        {"name": "Architectural Correctness", "weight": 20.0},
+    ]
+
+    if diagram_interpretation.is_meaningful_diagram is False:
+        reason = (
+            diagram_interpretation.uncertainty_reason
+            or diagram_interpretation.visual_evidence
+            or "Submitted image appears blank, random, or unrelated to an architecture diagram."
+        )
+        penalized_criteria = [
+            CriterionScore(
+                criterion=c["name"],
+                score=0.0,
+                max_score=100.0,
+                weight=c["weight"],
+                evidence=reason,
+                notes="Penalised due to missing/non-architectural diagram content.",
+            )
+            for c in criteria_spec
+        ]
+        return AssessmentEvaluation(
+            assessment_type="architecture",
+            question_id=question.question_id,
+            criterion_scores=penalized_criteria,
+            supporting_evidence={
+                "diagram_interpretation": diagram_interpretation.model_dump(),
+                "expected_components": question.expected_components,
+                "expected_relationships": question.expected_relationships,
+            },
+            total_score=0,
+            max_score=100,
+            feedback=f"Diagram received 0/100 because no recognizable architectural components or connections were observed ({reason}).",
+            strengths=[],
+            improvements=["Draw clearly labeled architectural components connected with directional arrows."],
+            evaluation_status="completed",
+            evaluation_method="Qwen2.5-VL-3B-Instruct (Penalised Non-Architectural Drawing)",
+            uncertainty_notes=[reason],
+        )
+
     if (
         diagram_interpretation.confidence in ("low", "uncertain")
         or not diagram_interpretation.components_detected
@@ -265,14 +418,6 @@ async def evaluate_architecture(
             uncertainty_notes=[reason],
         )
 
-    criteria_spec = [
-        {"name": "Required Components", "weight": 25.0},
-        {"name": "Component Naming Accuracy", "weight": 15.0},
-        {"name": "Component Relationships", "weight": 20.0},
-        {"name": "Data Flow Direction", "weight": 20.0},
-        {"name": "Architectural Correctness", "weight": 20.0},
-    ]
-
     llm_raw = await colab_client.evaluate_architecture_diagram(
         question=question.question,
         diagram_interpretation=diagram_interpretation.model_dump(),
@@ -282,9 +427,42 @@ async def evaluate_architecture(
         criteria=[c["name"] for c in criteria_spec],
     )
     criteria = _validate_llm_criteria(llm_raw, criteria_spec)
-    total_score = _weighted_total(criteria)
+
+    # Evidence & component-coverage grounding: prevent inflated scores for irrelevant diagrams
+    detected_lower = [c.lower() for c in diagram_interpretation.components_detected]
+    expected_lower = [e.lower() for e in (question.expected_components or [])]
+    matched_expected = 0
+    for exp in expected_lower:
+        tokens = [t for t in exp.split() if len(t) > 2]
+        if any(exp in det or det in exp or (tokens and all(tok in det for tok in tokens)) for det in detected_lower):
+            matched_expected += 1
 
     uncertainty_notes: List[str] = []
+    if expected_lower:
+        coverage = matched_expected / len(expected_lower)
+        if coverage < 0.34:
+            max_cap = 20.0 if matched_expected == 0 else 45.0
+            for c in criteria:
+                if c.criterion in ("Required Components", "Component Naming Accuracy", "Architectural Correctness"):
+                    c.score = min(c.score or 0.0, max_cap)
+                    c.notes = (c.notes + f" Grounded cap applied ({matched_expected}/{len(expected_lower)} expected components matched).").strip()
+            uncertainty_notes.append(
+                f"Only {matched_expected}/{len(expected_lower)} expected components were matched in the diagram."
+            )
+
+    if not diagram_interpretation.relationships_detected:
+        for c in criteria:
+            if c.criterion in ("Component Relationships", "Data Flow Direction"):
+                c.score = min(c.score or 0.0, 25.0)
+                c.notes = (c.notes + " No directional relationships detected.").strip()
+
+    for c in criteria:
+        if not c.evidence:
+            c.evidence = "No specific visual evidence cited."
+            c.score = min(c.score or 0.0, 40.0)
+
+    total_score = _weighted_total(criteria)
+
     if diagram_interpretation.confidence == "medium":
         uncertainty_notes.append(
             "Vision model reported medium confidence interpreting some labels or connectors in the diagram."
@@ -305,7 +483,7 @@ async def evaluate_architecture(
         strengths=[str(s) for s in llm_raw.get("strengths", [])],
         improvements=[str(i) for i in llm_raw.get("improvements", [])],
         evaluation_status="completed",
-        evaluation_method="Qwen2.5-VL-3B-Instruct + Qwen2.5-3B-Instruct Rubric",
+        evaluation_method="Qwen2.5-VL-3B-Instruct + Evidence-Grounded Rubric",
         uncertainty_notes=uncertainty_notes,
     )
 

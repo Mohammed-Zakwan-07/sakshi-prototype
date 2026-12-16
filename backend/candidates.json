@@ -16,5 +16,79 @@
     "job_title": "Backend & Systems Architect",
     "jd_text": "Seeking a Backend & Systems Architect experienced in event-driven systems, API gateways, compiler/query pipelines, fault tolerance, Python algorithmic optimization, and clear technical communication.",
     "resume_text": "Priya Nair - 6 years architecting high-throughput Python/Go distributed systems, message queues, query planners, observability stacks, and leading cross-functional architecture reviews."
+  },
+  {
+    "candidate_id": "cand_003",
+    "email": "rahul.sharma@sakshi.example",
+    "password_hash": "pbkdf2_sha256$120000$287eb38bae7b3a2eca6a4f26d703c9ae$9afb181a648ab688c6ee9651fe2408ba2b7c2ba15d0af7b9b266a4425889ecdc",
+    "candidate_name": "Rahul Sharma",
+    "job_title": "Junior Python Backend Developer",
+    "jd_text": "We are seeking a Junior Python Backend Developer with knowledge of Python, FastAPI, REST APIs, SQL databases, authentication, debugging, and basic data structures. Candidates should be able to build maintainable backend services, write clean code, and collaborate with frontend developers.",
+    "resume_text": "Rahul Sharma - BCA graduate with 8 months of internship experience developing Python applications. Built a student management API using FastAPI, SQLite, JWT authentication, and CRUD operations. Familiar with Git, basic SQL queries, exception handling, and Python data structures."
+  },
+  {
+    "candidate_id": "cand_004",
+    "email": "ananya.iyer@sakshi.example",
+    "password_hash": "pbkdf2_sha256$120000$0b6df49d8361c498d4dfc57cfaa827e9$71d89e93d663e928239d2f3c1d7ba87cf7e8fb6f5d38316543392c177ca79510",
+    "candidate_name": "Ananya Iyer",
+    "job_title": "Machine Learning Engineer",
+    "jd_text": "Hiring a Machine Learning Engineer proficient in Python, Pandas, NumPy, scikit-learn, model evaluation, feature engineering, classification, regression, and ML deployment. Experience with FastAPI, experiment tracking, data preprocessing, and production inference pipelines is desirable.",
+    "resume_text": "Ananya Iyer - 2 years of experience developing machine learning solutions using Python, Pandas, NumPy, scikit-learn, and XGBoost. Developed customer churn prediction and fraud detection models. Experienced with cross-validation, precision, recall, F1-score, feature selection, and deploying models through FastAPI."
+  },
+  {
+    "candidate_id": "cand_005",
+    "email": "daniel.kim@sakshi.example",
+    "password_hash": "pbkdf2_sha256$120000$646c7eb7da1b0b5f171da4f82508115c$c3f374dfcfcf1336940906f5b5232d29e3f3d04f10cd9e86570434033c27e42f",
+    "candidate_name": "Daniel Kim",
+    "job_title": "Senior React Frontend Engineer",
+    "jd_text": "Seeking a Senior React Frontend Engineer to develop scalable web interfaces using React, TypeScript, JavaScript, Tailwind CSS, and modern state management. Responsibilities include performance optimisation, accessibility, API integration, component architecture, frontend testing, and mentoring junior developers.",
+    "resume_text": "Daniel Kim - 5 years building production web applications using React, TypeScript, Next.js, Redux, and Tailwind CSS. Developed reusable component libraries, analytics dashboards, and responsive e-commerce interfaces. Experienced with Jest, React Testing Library, performance profiling, accessibility, and REST API integration."
+  },
+  {
+    "candidate_id": "cand_006",
+    "email": "fatima.khan@sakshi.example",
+    "password_hash": "pbkdf2_sha256$120000$6b7e36f4fdddc2410153ebf8a7f6573f$4f2d3698b1a4ecabe08c73c38fe4af72d0d97f3da832835d48c9d4097e2bc8bb",
+    "candidate_name": "Fatima Khan",
+    "job_title": "Cybersecurity Analyst",
+    "jd_text": "We are hiring a Cybersecurity Analyst with knowledge of network security, intrusion detection, vulnerability assessment, authentication protocols, Linux, security monitoring, and incident response. Candidates should understand common web vulnerabilities, threat analysis, logging, and secure application development.",
+    "resume_text": "Fatima Khan - 3 years of experience in security operations, vulnerability scanning, SIEM monitoring, and incident investigation. Worked with Wireshark, Nmap, Linux, Splunk, and Python automation. Completed projects involving network intrusion detection, OWASP vulnerability analysis, and security event correlation."
+  },
+  {
+    "candidate_id": "cand_007",
+    "email": "ethan.brooks@sakshi.example",
+    "password_hash": "pbkdf2_sha256$120000$3fa337989839a9b12a8f30f029e80412$c38c1d1def4e9747d0f49163f0e5b1be90ec6f3fd34eafe1552f513d689fdbbd",
+    "candidate_name": "Ethan Brooks",
+    "job_title": "DevOps and Cloud Engineer",
+    "jd_text": "Looking for a DevOps and Cloud Engineer experienced with AWS, Docker, Kubernetes, CI/CD pipelines, Linux administration, infrastructure automation, monitoring, and cloud networking. The role requires designing reliable deployment pipelines, managing cloud resources, troubleshooting production systems, and improving service availability.",
+    "resume_text": "Ethan Brooks - 4 years of experience managing AWS infrastructure, Docker containers, Kubernetes deployments, and GitHub Actions pipelines. Implemented automated deployment workflows, infrastructure provisioning with Terraform, monitoring using Prometheus and Grafana, and cloud cost optimisation."
+  },
+  {
+    "candidate_id": "cand_008",
+    "email": "meera.patel@sakshi.example",
+    "password_hash": "pbkdf2_sha256$120000$d6953ad4ce688f6fc374358f9d1ec31b$202c713878f2131f4b9cd1f521e768defaba32c4818e378348226975ec60a8d2",
+    "candidate_name": "Meera Patel",
+    "job_title": "Data Analyst",
+    "jd_text": "Seeking a Data Analyst proficient in SQL, Python, Excel, Power BI, statistics, data cleaning, dashboard development, and business reporting. Candidates should be able to analyse datasets, identify trends, communicate findings, and translate business questions into measurable insights.",
+    "resume_text": "Meera Patel - 1.5 years of experience analysing sales, customer, and operational datasets using SQL, Python, Pandas, Excel, and Power BI. Built interactive business dashboards, automated monthly reporting, and performed exploratory data analysis. Familiar with hypothesis testing, data visualisation, and KPI tracking."
+  },
+  {
+    "candidate_id": "cand_009",
+    "email": "sofia.martinez@sakshi.example",
+    "password_hash": "pbkdf2_sha256$120000$10be6922c0d1ff3d8698724e70e77f36$42305339a97b96172a8e73b6d3ca13bd64e7ac165583ad88fb5c6e8404dbdd1d",
+    "candidate_name": "Sofia Martinez",
+    "job_title": "Full-Stack JavaScript Developer",
+    "jd_text": "Hiring a Full-Stack JavaScript Developer experienced in React, Node.js, Express, MongoDB, REST APIs, JWT authentication, asynchronous programming, and responsive web design. Candidates should understand application architecture, database modelling, API security, and deployment workflows.",
+    "resume_text": "Sofia Martinez - 3 years of experience building MERN-stack applications using React, Node.js, Express, and MongoDB. Developed a vehicle rental platform, inventory management dashboard, and real-time notification system. Experienced with JWT authentication, Socket.IO, Git, API testing, and cloud deployment."
+  },
+  {
+    "candidate_id": "cand_010",
+    "email": "arjun.desai@sakshi.example",
+    "password_hash": "pbkdf2_sha256$120000$246652d9b96ae7b7570b3900925f5b89$574b4ca806fcbd18095868d80e2f83a6f2085ba4b0c5de96378e78b51ee9a099",
+    "candidate_name": "Arjun Desai",
+    "job_title": "Software Engineer Intern",
+    "jd_text": "We are looking for a Software Engineer Intern with foundational knowledge of Python or Java, object-oriented programming, data structures, algorithms, SQL, Git, and basic web development. Candidates should demonstrate problem-solving ability, willingness to learn, debugging skills, and clear technical communication.",
+    "resume_text": "Arjun Desai - Final-year BCA student with academic experience in Python, Java, C, MySQL, HTML, CSS, and JavaScript. Built a library management system, personal expense tracker, and weather application. Familiar with arrays, linked lists, sorting algorithms, OOP principles, REST APIs, and GitHub. No professional work experience."
   }
+
+
 ]
