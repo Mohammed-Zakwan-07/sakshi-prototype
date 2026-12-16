@@ -138,7 +138,41 @@ async def build_structured_report(
     obs_raw = session.get("observations")
     obs_summary = WebcamObservationSummary(**obs_raw) if obs_raw else None
 
+    timings_map = session.get("question_timings") or {}
+    question_timings: List[Dict[str, Any]] = []
+    late_or_timed_out_count = 0
+    for q in planned_questions:
+        qid = q.get("question_id")
+        t_rec = timings_map.get(qid) or {}
+        t_status = t_rec.get("timing_status") or "not_recorded"
+        if t_status in ("late", "timed_out"):
+            late_or_timed_out_count += 1
+        question_timings.append(
+            {
+                "question_id": qid,
+                "assessment_type": q.get("assessment_type"),
+                "title": ASSESSMENT_TITLES.get(q.get("assessment_type", ""), q.get("assessment_type", "")),
+                "time_limit_seconds": q.get("time_limit_seconds"),
+                "started_at": t_rec.get("started_at"),
+                "submitted_at": t_rec.get("submitted_at"),
+                "elapsed_seconds": t_rec.get("elapsed_seconds"),
+                "timing_status": t_status,
+            }
+        )
+
+    analysis_raw = session.get("analysis")
+    resume_job_suitability = None
+    if isinstance(analysis_raw, dict) and analysis_raw:
+        resume_job_suitability = {
+            "match_score": analysis_raw.get("match_score"),
+            "summary": analysis_raw.get("summary"),
+            "strengths": analysis_raw.get("strengths", []),
+            "gaps": analysis_raw.get("gaps", []),
+        }
+
     return StructuredFinalReport(
+        candidate_name=session.get("candidate_name") or "",
+        job_title=session.get("job_title") or "",
         overall_score=overall_score,
         decision_support_status="Human Review Required — Decision Support Only",
         is_complete=all_completed,
@@ -149,6 +183,10 @@ async def build_structured_report(
         strengths=[str(s) for s in synthesis.get("strengths", [])],
         areas_for_improvement=[str(a) for a in synthesis.get("areas_for_improvement", [])],
         summary=str(synthesis.get("summary", "")).strip(),
+        resume_job_suitability=resume_job_suitability,
+        question_timings=question_timings,
+        late_or_timed_out_count=late_or_timed_out_count,
+        monitoring_summary=session.get("monitoring_summary"),
         evidence_and_uncertainty_notes=list(dict.fromkeys(evidence_notes)),
         webcam_observations_excluded_from_scoring=True,
         webcam_observations=obs_summary,

@@ -33,12 +33,13 @@ def _make_pdf_bytes(text: str) -> bytes:
 def client(tmp_path, monkeypatch):
     test_db = Database(str(tmp_path / "test_interview.db"))
     monkeypatch.setattr(main, "db", test_db)
+    monkeypatch.setattr(main.settings, "internal_api_key", "test-internal-key")
     monkeypatch.setattr(
         main,
         "colab_client",
         ColabClient(base_url="", api_key="test-key", timeout_seconds=5.0),
     )
-    return TestClient(main.app)
+    return TestClient(main.app, headers={"X-Internal-Key": "test-internal-key"})
 
 
 def test_health_when_colab_unconfigured(client):
@@ -1019,5 +1020,328 @@ async def test_docker_sandbox_handles_windows_daemon_unavailable(monkeypatch):
     assert res.execution_enabled is False
     assert res.execution_status == "sandbox_unavailable"
     assert "Docker daemon is not running" in (res.error_message or "")
+
+
+def test_candidate_auth_isolation_timers_monitoring_and_score_hiding(client, monkeypatch):
+    """End-to-end verification of candidate login, isolation, timers, monitoring, score hiding, and final report gating."""
+    mock_client = ColabClient(base_url="https://example.ngrok-free.app", api_key="test-key")
+    mock_client.analyze_candidate = AsyncMock(
+        return_value={
+            "match_score": 91,
+            "summary": "Strong match for role.",
+            "strengths": ["Python", "FastAPI"],
+            "gaps": ["Kafka"],
+            "recommended_topics": ["APIs", "Systems"],
+            "initial_question": "Describe an API you scaled.",
+        }
+    )
+
+    async def fake_gen_q(**kwargs):
+        sec = kwargs["assessment_type"]
+        if sec == "coding":
+            return {
+                "question": "Implement sum_pair(nums, target).",
+                "topic": "Arrays",
+                "difficulty": "medium",
+                "time_limit_seconds": 600,
+                "function_name": "sum_pair",
+                "starter_code": "def sum_pair(nums, target):\n    pass",
+                "test_cases": [
+                    {"input": "[[2, 7], 9]", "expected_output": "[0, 1]", "description": "visible", "is_hidden": False},
+                    {"input": "[[1, 3], 4]", "expected_output": "[0, 1]", "description": "secret", "is_hidden": True},
+                ],
+                "rubric": [
+                    {"name": "Correctness", "description": "Tests", "weight": 60},
+                    {"name": "Efficiency", "description": "O(n)", "weight": 40},
+                ],
+            }
+        if sec == "hr_behavioral":
+            return {
+                "question": "Tell me about handling an urgent production incident.",
+                "topic": "Ownership",
+                "difficulty": "medium",
+                "time_limit_seconds": 300,
+                "rubric": [
+                    {"name": "Clarity", "description": "STAR", "weight": 50},
+                    {"name": "Impact", "description": "Outcome", "weight": 50},
+                ],
+            }
+        if sec == "architecture":
+            return {
+                "question": "Design a rate limiter service.",
+                "topic": "System Design",
+                "difficulty": "medium",
+                "time_limit_seconds": 600,
+                "expected_components": ["API Gateway", "Redis", "Rate Limiter"],
+                "expected_relationships": ["API Gateway -> Rate Limiter"],
+                "rubric": [
+                    {"name": "Components", "description": "Key parts", "weight": 50},
+                    {"name": "Flow", "description": "Data flow", "weight": 50},
+                ],
+            }
+        return {
+            "question": "Explain database indexing to a product manager.",
+            "topic": "Technical Writing",
+            "difficulty": "medium",
+            "time_limit_seconds": 600,
+            "writing_subtype": "technical_explanation",
+            "word_limit": {"min_words": 50, "max_words": 300},
+            "rubric": [
+                {"name": "Clarity", "description": "Accessible", "weight": 50},
+                {"name": "Accuracy", "description": "Correct", "weight": 50},
+            ],
+        }
+
+    mock_client.generate_assessment_question = fake_gen_q
+    mock_client.evaluate_coding_solution = AsyncMock(
+        return_value={
+            "criterion_scores": [
+                {"criterion": "Algorithmic Efficiency", "score": 85, "evidence": "O(n)", "notes": ""},
+                {"criterion": "Edge-Case Handling", "score": 80, "evidence": "Handled", "notes": ""},
+                {"criterion": "Code Readability", "score": 90, "evidence": "Clean", "notes": ""},
+            ],
+            "feedback": "Clean solution.",
+            "strengths": ["Clear logic"],
+            "improvements": ["Add docstrings"],
+        }
+    )
+    mock_client.transcribe_audio = AsyncMock(
+        return_value={
+            "text": "I isolated the failing database query and rolled out a hotfix.",
+            "language": "en",
+            "duration_seconds": 6.0,
+            "segments": [{"start": 0.0, "end": 5.5, "text": "I isolated...", "avg_logprob": -0.2}],
+        }
+    )
+    mock_client.evaluate_hr_response = AsyncMock(
+        return_value={
+            "criterion_scores": [
+                {"criterion": "Relevance to Question", "score": 90, "evidence": "On topic", "notes": ""},
+                {"criterion": "Clarity & Structure", "score": 85, "evidence": "Clear", "notes": ""},
+                {"criterion": "Completeness", "score": 85, "evidence": "Complete", "notes": ""},
+                {"criterion": "Use of Examples", "score": 88, "evidence": "Concrete", "notes": ""},
+                {"criterion": "Communication Effectiveness", "score": 90, "evidence": "Concise", "notes": ""},
+            ],
+            "feedback": "Strong incident ownership.",
+            "strengths": ["Clear action"],
+            "improvements": ["Quantify impact"],
+        }
+    )
+    mock_client.interpret_diagram = AsyncMock(
+        return_value={
+            "components_detected": ["API Gateway", "Rate Limiter", "Redis"],
+            "relationships_detected": ["API Gateway -> Rate Limiter", "Rate Limiter -> Redis"],
+            "data_flow_direction": "Left to right",
+            "confidence": "high",
+            "uncertainty_reason": None,
+            "interpretation_summary": "Complete rate limiter diagram.",
+        }
+    )
+    mock_client.evaluate_architecture_diagram = AsyncMock(
+        return_value={
+            "criterion_scores": [
+                {"criterion": "Required Components", "score": 95, "evidence": "All present", "notes": ""},
+                {"criterion": "Component Naming Accuracy", "score": 90, "evidence": "Accurate", "notes": ""},
+                {"criterion": "Component Relationships", "score": 88, "evidence": "Clear", "notes": ""},
+                {"criterion": "Data Flow Direction", "score": 90, "evidence": "Left to right", "notes": ""},
+                {"criterion": "Architectural Correctness", "score": 92, "evidence": "Sound", "notes": ""},
+            ],
+            "feedback": "Solid architecture.",
+            "strengths": ["Clear separation"],
+            "improvements": ["Add fallback policy"],
+        }
+    )
+    mock_client.synthesize_structured_report = AsyncMock(
+        return_value={
+            "summary": "Overall solid candidate performance across completed sections.",
+            "technical_feedback": "Strong coding and architecture.",
+            "communication_feedback": "Clear verbal communication.",
+            "missing_skills": ["Kafka"],
+            "strengths": ["FastAPI", "System Design"],
+            "areas_for_improvement": ["Time management on final prompt"],
+        }
+    )
+    monkeypatch.setattr(main, "colab_client", mock_client)
+    monkeypatch.setattr(main.code_sandbox, "mode", "disabled")
+
+    anon = TestClient(main.app)
+
+    # Unauthenticated access blocked
+    assert anon.get("/api/auth/me").status_code == 401
+    assert anon.get("/api/sessions").status_code == 401
+    assert anon.post("/api/sessions/upload", data={"candidate_name": "X", "jd_text": "Y", "resume_text": "Z"}).status_code == 401
+
+    # Invalid login rejected
+    bad_login = anon.post("/api/auth/login", json={"identifier": "alex.rivera@sakshi.example", "password": "wrong"})
+    assert bad_login.status_code == 401
+
+    # Valid login for candidate 1 & candidate 2
+    login1 = anon.post("/api/auth/login", json={"identifier": "alex.rivera@sakshi.example", "password": "Candidate@123"})
+    assert login1.status_code == 200
+    tok1 = login1.json()["token"]
+    h1 = {"Authorization": f"Bearer {tok1}"}
+
+    login2 = anon.post("/api/auth/login", json={"identifier": "cand_002", "password": "Candidate@123"})
+    assert login2.status_code == 200
+    tok2 = login2.json()["token"]
+    h2 = {"Authorization": f"Bearer {tok2}"}
+
+    # Dashboard hides match_score/resume/JD
+    me1 = anon.get("/api/auth/me", headers=h1)
+    assert me1.status_code == 200
+    me1_data = me1.json()
+    assert me1_data["interview_status"] == "Not Started"
+    assert me1_data["candidate"]["candidate_name"] == "Alex Rivera"
+    assert "resume_text" not in me1_data
+    assert "jd_text" not in me1_data
+    assert "match_score" not in me1_data
+
+    # Candidate cannot list sessions or upload resume/JD
+    assert anon.get("/api/sessions", headers=h1).status_code == 403
+    assert anon.post("/api/sessions/upload", headers=h1, data={"jd_text": "x", "resume_text": "y"}).status_code == 403
+
+    # Start interview using predefined profile
+    start1 = anon.post("/api/candidate/start", headers=h1)
+    assert start1.status_code == 200
+    sid1 = start1.json()["session_id"]
+    assert "jd_text" not in start1.json()
+
+    # Cross-candidate isolation: cand_002 cannot access cand_001's session
+    assert anon.get(f"/api/sessions/{sid1}", headers=h2).status_code == 403
+    assert anon.post(f"/api/sessions/{sid1}/plan", headers=h2).status_code == 403
+
+    # Generate plan & check hidden rubrics/tests are stripped
+    plan_res = anon.post(f"/api/sessions/{sid1}/plan", headers=h1)
+    assert plan_res.status_code == 200
+    for q in plan_res.json()["questions"]:
+        assert q["rubric"] == []
+        assert q["expected_components"] == []
+        assert all(not tc["is_hidden"] for tc in q["test_cases"])
+
+    # Current question starts timer & persists across refresh
+    cq1 = anon.get(f"/api/sessions/{sid1}/current-question", headers=h1).json()
+    assert cq1["current_question"]["question_id"] == "q_001"
+    deadline_first = cq1["question_timing"]["deadline_at"]
+    cq1_refresh = anon.get(f"/api/sessions/{sid1}/current-question", headers=h1).json()
+    assert cq1_refresh["question_timing"]["deadline_at"] == deadline_first
+
+    # Draft save & code run hides test pass/fail counts
+    assert anon.post(f"/api/sessions/{sid1}/questions/q_001/draft", headers=h1, json={"code": "def sum_pair(n,t):\n pass"}).status_code == 200
+    run_res = anon.post(f"/api/sessions/{sid1}/code/run", headers=h1, json={"question_id": "q_001", "code": "def sum_pair(n,t):\n pass"}).json()
+    assert run_res["test_results"] == []
+    assert run_res["passed_count"] == 0
+
+    # Submit coding: response has NO evaluation/scores
+    sub1 = anon.post(
+        f"/api/sessions/{sid1}/questions/q_001/submit",
+        headers=h1,
+        json={"question_id": "q_001", "assessment_type": "coding", "input_type": "code", "code": "def sum_pair(nums, target):\n    return [0, 1]"},
+    )
+    assert sub1.status_code == 200
+    assert "evaluation" not in sub1.json()
+    assert sub1.json()["status_message"] == "Answer submitted successfully."
+
+    # Report blocked while interview incomplete
+    assert anon.post(f"/api/sessions/{sid1}/structured-report", headers=h1).status_code == 403
+    assert anon.get(f"/api/sessions/{sid1}/report", headers=h1).status_code == 403
+
+    # HR behavioral: enforce mandatory webcam + non-silent transcript
+    anon.post(f"/api/sessions/{sid1}/webcam-consent", headers=h1, json={"consent_given": True})
+    anon.post(
+        f"/api/sessions/{sid1}/observations",
+        headers=h1,
+        json={"question_id": "q_002", "events": [{"timestamp_iso": "2026-12-16T10:00:00Z", "face_detected": True, "head_orientation": "center", "gaze_category": "center"}]},
+    )
+    tr_res = anon.post(
+        f"/api/sessions/{sid1}/questions/q_002/audio",
+        headers=h1,
+        files={"file": ("hr.webm", b"fake-audio", "audio/webm")},
+    )
+    assert tr_res.status_code == 200
+    assert tr_res.json()["speech_metrics"] is None
+
+    no_cam_hr = anon.post(
+        f"/api/sessions/{sid1}/questions/q_002/submit",
+        headers=h1,
+        json={"question_id": "q_002", "assessment_type": "hr_behavioral", "input_type": "voice", "transcript": "I fixed it.", "webcam_active": False},
+    )
+    assert no_cam_hr.status_code == 400
+
+    silent_hr = anon.post(
+        f"/api/sessions/{sid1}/questions/q_002/submit",
+        headers=h1,
+        json={"question_id": "q_002", "assessment_type": "hr_behavioral", "input_type": "voice", "transcript": "   ", "webcam_active": True},
+    )
+    assert silent_hr.status_code == 400
+
+    sub2 = anon.post(
+        f"/api/sessions/{sid1}/questions/q_002/submit",
+        headers=h1,
+        json={"question_id": "q_002", "assessment_type": "hr_behavioral", "input_type": "voice", "transcript": tr_res.json()["text"], "webcam_active": True},
+    )
+    assert sub2.status_code == 200
+    assert "evaluation" not in sub2.json()
+
+    # Architecture diagram: capture hides raw VLM details, submit reads server-saved interpretation
+    diag_res = anon.post(
+        f"/api/sessions/{sid1}/questions/q_003/diagram",
+        headers=h1,
+        files={"file": ("diag.png", b"fake-png", "image/png")},
+    )
+    assert diag_res.status_code == 200
+    assert diag_res.json()["diagram_captured"] is True
+    assert "components_detected" not in diag_res.json()
+
+    sub3 = anon.post(
+        f"/api/sessions/{sid1}/questions/q_003/submit",
+        headers=h1,
+        json={"question_id": "q_003", "assessment_type": "architecture", "input_type": "diagram", "diagram_submitted": True},
+    )
+    assert sub3.status_code == 200
+    assert "evaluation" not in sub3.json()
+
+    # Tab switching monitoring events (deduplicated)
+    mon = anon.post(
+        f"/api/sessions/{sid1}/monitoring",
+        headers=h1,
+        json={
+            "events": [
+                {"event_id": "e1", "event_type": "tab_hidden", "timestamp_iso": "2026-12-16T10:05:00Z", "question_id": "q_004"},
+                {"event_id": "e1", "event_type": "tab_hidden", "timestamp_iso": "2026-12-16T10:05:00Z", "question_id": "q_004"},
+                {"event_id": "e2", "event_type": "returned", "timestamp_iso": "2026-12-16T10:05:04Z", "duration_away_seconds": 4.0, "question_id": "q_004"},
+            ]
+        },
+    )
+    assert mon.status_code == 200
+    assert mon.json()["total_departures"] == 1
+    assert mon.json()["total_away_seconds"] == 4.0
+
+    # Written question times out with empty draft
+    to4 = anon.post(f"/api/sessions/{sid1}/questions/q_004/timeout", headers=h1, json={})
+    assert to4.status_code == 200
+    assert to4.json()["timing_status"] == "timed_out"
+
+    # Session GET still hides turn evaluations
+    sess_view = anon.get(f"/api/sessions/{sid1}", headers=h1).json()
+    assert all("evaluation" not in t for t in sess_view["turns"])
+
+    # Now final report unlocks and includes timing, monitoring, and webcam sections
+    rep = anon.post(f"/api/sessions/{sid1}/structured-report", headers=h1)
+    assert rep.status_code == 200
+    rep_data = rep.json()
+    assert rep_data["candidate_name"] == "Alex Rivera"
+    assert rep_data["job_title"] == "Senior Full-Stack & Python Engineer"
+    assert rep_data["late_or_timed_out_count"] == 1
+    assert rep_data["monitoring_summary"]["total_departures"] == 1
+    assert rep_data["webcam_observations"]["total_samples"] == 1
+    assert rep_data["resume_job_suitability"]["match_score"] == 91
+
+    # Candidate 2 still blocked from Candidate 1's report
+    assert anon.get(f"/api/sessions/{sid1}/report", headers=h2).status_code == 403
+
+    # Logout invalidates token
+    assert anon.post("/api/auth/logout", headers=h1).status_code == 200
+    assert anon.get("/api/auth/me", headers=h1).status_code == 401
+
 
 

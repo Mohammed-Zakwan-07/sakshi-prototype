@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Camera, CameraOff, ShieldCheck, Trash2, Eye } from 'lucide-react'
-import { api, extractApiError } from '../../api/client'
+import { Camera, ShieldCheck, Eye, AlertCircle } from 'lucide-react'
+import { api } from '../../api/client'
 
 function classifyLandmarks(landmarks) {
   if (!landmarks || landmarks.length < 264) {
@@ -49,18 +49,11 @@ function classifyLandmarks(landmarks) {
 export default function WebcamObserver({
   sessionId,
   questionId,
-  initialConsent,
-  initialObservations,
-  onConsentChange,
+  onCameraStatusChange,
 }) {
-  const [consentState, setConsentState] = useState(
-    initialConsent ? (initialConsent.consent_given ? 'granted' : 'declined') : 'pending'
-  )
-  const [permissionStatus, setPermissionStatus] = useState('Not Requested')
+  const [permissionStatus, setPermissionStatus] = useState('Starting...')
   const [cameraOn, setCameraOn] = useState(false)
-  const [trackerMode, setTrackerMode] = useState('initializing')
   const [latestSample, setLatestSample] = useState(null)
-  const [summary, setSummary] = useState(initialObservations || null)
   const [error, setError] = useState(null)
 
   const videoRef = useRef(null)
@@ -68,6 +61,29 @@ export default function WebcamObserver({
   const landmarkerRef = useRef(null)
   const intervalRef = useRef(null)
   const bufferRef = useRef([])
+  const questionIdRef = useRef(questionId)
+
+  useEffect(() => {
+    questionIdRef.current = questionId
+  }, [questionId])
+
+  useEffect(() => {
+    onCameraStatusChange?.(cameraOn)
+  }, [cameraOn, onCameraStatusChange])
+
+  const flushObservations = async () => {
+    if (bufferRef.current.length === 0) return
+    const batch = [...bufferRef.current]
+    bufferRef.current = []
+    try {
+      await api.post(`/api/sessions/${sessionId}/observations`, {
+        question_id: questionIdRef.current,
+        events: batch,
+      })
+    } catch {
+      // Do not interrupt active assessment on transient telemetry flush failures
+    }
+  }
 
   const stopCamera = () => {
     if (intervalRef.current) {
@@ -80,20 +96,6 @@ export default function WebcamObserver({
     }
     setCameraOn(false)
   }
-
-  useEffect(() => {
-    return () => {
-      flushObservations()
-      stopCamera()
-      if (landmarkerRef.current?.close) {
-        try {
-          landmarkerRef.current.close()
-        } catch {
-          // ignore
-        }
-      }
-    }
-  }, [])
 
   const initBrowserMediaPipe = async () => {
     try {
@@ -111,26 +113,9 @@ export default function WebcamObserver({
         numFaces: 1,
       })
       landmarkerRef.current = landmarker
-      setTrackerMode('browser-mediapipe')
       return true
     } catch {
-      setTrackerMode('colab-mediapipe-fallback')
       return false
-    }
-  }
-
-  const flushObservations = async () => {
-    if (bufferRef.current.length === 0) return
-    const batch = [...bufferRef.current]
-    bufferRef.current = []
-    try {
-      const res = await api.post(`/api/sessions/${sessionId}/observations`, {
-        question_id: questionId,
-        events: batch,
-      })
-      setSummary(res.data)
-    } catch {
-      // Do not interrupt spoken assessment if telemetry flush fails transiently
     }
   }
 
@@ -149,7 +134,7 @@ export default function WebcamObserver({
           ...parsed,
         }
       } catch {
-        // Fallback below if local inference fails
+        // Fallback below
       }
     }
 
@@ -190,19 +175,26 @@ export default function WebcamObserver({
     if (!navigator.mediaDevices?.getUserMedia) {
       setPermissionStatus('Unsupported')
       setError('Camera is not supported in this browser.')
+      setCameraOn(false)
       return
     }
     try {
       await api.post(`/api/sessions/${sessionId}/webcam-consent`, {
         consent_given: true,
+        reason: 'Mandatory interview webcam monitoring',
       })
-      setConsentState('granted')
-      onConsentChange?.(true)
-
       const stream = await navigator.mediaDevices.getUserMedia({ video: true })
       streamRef.current = stream
+      const videoTrack = stream.getVideoTracks()[0]
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          setCameraOn(false)
+          setPermissionStatus('Disconnected')
+          setError('Webcam disconnected. Reconnect your camera and click Enable Camera.')
+        }
+      }
       if (videoRef.current) videoRef.current.srcObject = stream
-      setPermissionStatus('Granted')
+      setPermissionStatus('Active')
       setCameraOn(true)
 
       if (!landmarkerRef.current) {
@@ -212,45 +204,28 @@ export default function WebcamObserver({
       if (intervalRef.current) clearInterval(intervalRef.current)
       intervalRef.current = setInterval(sampleOnce, 1800)
     } catch (err) {
+      setCameraOn(false)
       setPermissionStatus('Denied')
-      setError(`Camera permission denied or unavailable (${err.message}). You may continue without webcam observation.`)
+      setError(
+        `Webcam access is mandatory throughout the interview (${err.message}). Please allow camera access and click Enable Camera.`
+      )
     }
   }
 
-  const declineCamera = async () => {
-    stopCamera()
-    setConsentState('declined')
-    setPermissionStatus('Declined')
-    setLatestSample(null)
-    setSummary(null)
-    try {
-      await api.post(`/api/sessions/${sessionId}/webcam-consent`, {
-        consent_given: false,
-        reason: 'Candidate declined optional webcam observation',
-      })
-      onConsentChange?.(false)
-    } catch (err) {
-      setError(extractApiError(err))
+  useEffect(() => {
+    startObservationCamera()
+    return () => {
+      flushObservations()
+      stopCamera()
+      if (landmarkerRef.current?.close) {
+        try {
+          landmarkerRef.current.close()
+        } catch {
+          // ignore
+        }
+      }
     }
-  }
-
-  const deleteObservations = async () => {
-    stopCamera()
-    bufferRef.current = []
-    setLatestSample(null)
-    setSummary(null)
-    try {
-      await api.delete(`/api/sessions/${sessionId}/observations`)
-      await api.post(`/api/sessions/${sessionId}/webcam-consent`, {
-        consent_given: false,
-        reason: 'Candidate deleted observations',
-      })
-      setConsentState('declined')
-      onConsentChange?.(false)
-    } catch (err) {
-      setError(extractApiError(err))
-    }
-  }
+  }, [sessionId])
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -261,31 +236,26 @@ export default function WebcamObserver({
         </div>
         <span
           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-            cameraOn ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
+            cameraOn ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'
           }`}
         >
-          <span className={`h-1.5 w-1.5 rounded-full ${cameraOn ? 'bg-emerald-600' : 'bg-slate-400'}`} />
-          {cameraOn ? 'Camera Active' : 'Camera Off'}
+          <span className={`h-1.5 w-1.5 rounded-full ${cameraOn ? 'bg-emerald-600' : 'bg-red-600'}`} />
+          {cameraOn ? 'Camera Active' : 'Camera Required'}
         </span>
       </div>
 
       <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] leading-relaxed text-slate-600">
         <div className="flex items-center gap-1.5 font-semibold text-slate-800">
           <ShieldCheck className="h-3.5 w-3.5 text-slate-700" />
-          Monitoring & Non-Scoring Notice
+          Monitoring &amp; Privacy Notice
         </div>
         <p className="mt-1">
-          Camera presence and head orientation are monitored throughout the interview via MediaPipe. Raw frames are never stored, and observations <strong>never affect your answer scores or infer honesty</strong>.
+          Camera presence and head orientation are monitored throughout the interview. Raw video is not stored, and observations remain separate from answer quality scoring.
         </p>
       </div>
 
       <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
-        <span>Permission: <strong className="text-slate-800">{permissionStatus}</strong></span>
-        {cameraOn && (
-          <span className="text-[11px]">
-            Mode: {trackerMode === 'browser-mediapipe' ? 'Local Browser MediaPipe' : 'Colab MediaPipe'}
-          </span>
-        )}
+        <span>Status: <strong className="text-slate-800">{permissionStatus}</strong></span>
       </div>
 
       <video
@@ -297,76 +267,29 @@ export default function WebcamObserver({
       />
 
       {error && (
-        <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
-          {error}
+        <div className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{error}</span>
         </div>
       )}
 
-      <div className="mt-3 flex flex-wrap gap-2">
-        {!cameraOn ? (
+      {!cameraOn && (
+        <div className="mt-3">
           <button
             type="button"
             onClick={startObservationCamera}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800"
           >
             <Camera className="h-3.5 w-3.5" />
-            Enable Observation Camera
+            Enable Camera
           </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => {
-              flushObservations()
-              stopCamera()
-            }}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <CameraOff className="h-3.5 w-3.5" />
-            Pause Camera
-          </button>
-        )}
-
-        {consentState !== 'declined' && (
-          <button
-            type="button"
-            onClick={declineCamera}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            Decline
-          </button>
-        )}
-      </div>
-
-      {consentState === 'declined' && (
-        <p className="mt-2.5 text-xs text-slate-500">
-          Camera observation declined. You can complete the full spoken interview normally.
-        </p>
+        </div>
       )}
 
       {latestSample && cameraOn && (
         <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-700">
           <div>Face Visible: <strong>{latestSample.face_detected ? 'Yes' : 'No'}</strong></div>
           <div>Head Orientation: <strong className="capitalize">{latestSample.head_orientation}</strong></div>
-          <div>Approx. Gaze: <strong className="capitalize">{latestSample.gaze_category}</strong></div>
-        </div>
-      )}
-
-      {summary && summary.total_samples > 0 && (
-        <div className="mt-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-700">
-          <div className="font-semibold text-slate-900">Collected Neutral Summary</div>
-          <ul className="list-disc space-y-0.5 pl-4">
-            {(summary.neutral_observations || []).map((obs, idx) => (
-              <li key={idx}>{obs}</li>
-            ))}
-          </ul>
-          <button
-            type="button"
-            onClick={deleteObservations}
-            className="inline-flex items-center gap-1 text-red-700 hover:underline"
-          >
-            <Trash2 className="h-3 w-3" />
-            Delete Webcam Observations
-          </button>
         </div>
       )}
     </div>

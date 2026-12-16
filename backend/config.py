@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     colab_base_url: str = ""
     colab_api_key: str = "change-me-local-colab-secret"
     database_path: str = "./interview_platform.db"
+    candidates_file: str = "./candidates.json"
+    auth_token_ttl_hours: int = 24
+    internal_api_key: str = ""
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     request_timeout_seconds: float = 120.0
 

@@ -98,7 +98,7 @@ export default function DiagramCanvas({
   const [textInputPos, setTextInputPos] = useState(null)
   const [textValue, setTextValue] = useState('')
   const [interpreting, setInterpreting] = useState(false)
-  const [interpretation, setInterpretation] = useState(null)
+  const [diagramCaptured, setDiagramCaptured] = useState(false)
   const [error, setError] = useState(null)
 
   useEffect(() => {
@@ -106,7 +106,7 @@ export default function DiagramCanvas({
     setRedoStack([])
     setDraftElement(null)
     setTextInputPos(null)
-    setInterpretation(null)
+    setDiagramCaptured(false)
     setError(null)
   }, [question.question_id])
 
@@ -171,7 +171,7 @@ export default function DiagramCanvas({
     setElements((prev) => [...prev, draftElement])
     setRedoStack([])
     setDraftElement(null)
-    setInterpretation(null)
+    setDiagramCaptured(false)
   }
 
   const commitTextLabel = () => {
@@ -181,7 +181,7 @@ export default function DiagramCanvas({
         { tool: 'text', x1: textInputPos.x, y1: textInputPos.y, text: textValue.trim() },
       ])
       setRedoStack([])
-      setInterpretation(null)
+      setDiagramCaptured(false)
     }
     setTextInputPos(null)
     setTextValue('')
@@ -192,7 +192,7 @@ export default function DiagramCanvas({
     const last = elements[elements.length - 1]
     setElements((prev) => prev.slice(0, -1))
     setRedoStack((prev) => [...prev, last])
-    setInterpretation(null)
+    setDiagramCaptured(false)
   }
 
   const handleRedo = () => {
@@ -200,7 +200,7 @@ export default function DiagramCanvas({
     const restored = redoStack[redoStack.length - 1]
     setRedoStack((prev) => prev.slice(0, -1))
     setElements((prev) => [...prev, restored])
-    setInterpretation(null)
+    setDiagramCaptured(false)
   }
 
   const handleClear = () => {
@@ -208,7 +208,7 @@ export default function DiagramCanvas({
     setRedoStack([])
     setDraftElement(null)
     setTextInputPos(null)
-    setInterpretation(null)
+    setDiagramCaptured(false)
     setError(null)
   }
 
@@ -220,7 +220,7 @@ export default function DiagramCanvas({
   const handleAnalyzeDiagram = async () => {
     if (elements.length === 0) {
       setError('Canvas is empty. Please draw your architecture diagram before submitting.')
-      return null
+      return false
     }
     setInterpreting(true)
     setError(null)
@@ -228,28 +228,27 @@ export default function DiagramCanvas({
       const blob = await exportCanvasBlob()
       const formData = new FormData()
       formData.append('file', blob, 'architecture_diagram.png')
-      const res = await api.post(
+      await api.post(
         `/api/sessions/${sessionId}/questions/${question.question_id}/diagram`,
         formData
       )
-      setInterpretation(res.data)
-      return res.data
+      setDiagramCaptured(true)
+      return true
     } catch (err) {
       setError(extractApiError(err))
-      return null
+      return false
     } finally {
       setInterpreting(false)
     }
   }
 
   const handleSubmitDiagram = async () => {
-    const interp = interpretation || (await handleAnalyzeDiagram())
-    if (!interp) return
+    const ok = diagramCaptured || (await handleAnalyzeDiagram())
+    if (!ok) return
     await onSubmit({
       question_id: question.question_id,
       assessment_type: 'architecture',
       input_type: 'diagram',
-      diagram_interpretation: interp,
       diagram_submitted: true,
     })
   }
@@ -363,36 +362,12 @@ export default function DiagramCanvas({
           </div>
         )}
 
-        {interpretation && (
-          <div
-            className={`mt-3 rounded-lg border p-3 text-xs ${
-              interpretation.confidence === 'low' || interpretation.confidence === 'uncertain'
-                ? 'border-amber-200 bg-amber-50 text-amber-900'
-                : 'border-slate-200 bg-slate-50 text-slate-800'
-            }`}
-          >
-            <div className="flex items-center justify-between font-semibold">
-              <span className="inline-flex items-center gap-1.5">
-                {interpretation.confidence === 'low' || interpretation.confidence === 'uncertain' ? (
-                  <AlertTriangle className="h-4 w-4 text-amber-700" />
-                ) : (
-                  <Sparkles className="h-4 w-4 text-slate-700" />
-                )}
-                Vision Interpretation (Qwen2.5-VL)
-              </span>
-              <span className="capitalize">Confidence: {interpretation.confidence}</span>
-            </div>
-            <p className="mt-1">{interpretation.interpretation_summary}</p>
-            {interpretation.components_detected?.length > 0 && (
-              <p className="mt-1">
-                <strong>Detected Components:</strong> {interpretation.components_detected.join(', ')}
-              </p>
-            )}
-            {interpretation.uncertainty_reason && (
-              <p className="mt-1 text-amber-800">
-                <strong>Uncertainty Note:</strong> {interpretation.uncertainty_reason}
-              </p>
-            )}
+        {diagramCaptured && (
+          <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <Sparkles className="h-4 w-4 text-emerald-700" />
+              Diagram captured and ready for submission.
+            </span>
           </div>
         )}
 
@@ -404,7 +379,7 @@ export default function DiagramCanvas({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            {interpreting ? 'Interpreting via Qwen2.5-VL...' : 'Preview Diagram Recognition'}
+            {interpreting ? 'Capturing Diagram...' : 'Capture Diagram'}
           </button>
 
           <button
@@ -415,9 +390,9 @@ export default function DiagramCanvas({
           >
             <Send className="h-4 w-4" />
             {submitting
-              ? 'Evaluating Architecture...'
+              ? 'Submitting Diagram...'
               : interpreting
-              ? 'Analyzing Diagram...'
+              ? 'Capturing Diagram...'
               : 'Submit Diagram'}
           </button>
         </div>

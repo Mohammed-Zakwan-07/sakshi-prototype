@@ -11,16 +11,23 @@ const SUBTYPE_LABELS = {
 
 export default function WritingEditor({
   question,
+  initialDraft,
+  onDraftChange,
   submitting,
   onSubmit,
 }) {
-  const [text, setText] = useState('')
+  const [text, setText] = useState(initialDraft?.written_text || '')
   const [error, setError] = useState(null)
 
   useEffect(() => {
-    setText('')
+    setText(initialDraft?.written_text || '')
     setError(null)
   }, [question.question_id])
+
+  const handleChange = (val) => {
+    setText(val)
+    onDraftChange?.({ written_text: val })
+  }
 
   const trimmed = text.trim()
   const wordCount = trimmed ? trimmed.split(/\s+/).length : 0
@@ -50,7 +57,7 @@ export default function WritingEditor({
           <FileText className="h-4 w-4 text-slate-600" />
           <span className="text-sm font-semibold text-slate-900">Written Response</span>
           <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
-            Rubric: {subtypeLabel}
+            {subtypeLabel}
           </span>
         </div>
 
@@ -68,7 +75,7 @@ export default function WritingEditor({
       <textarea
         rows={12}
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => handleChange(e.target.value)}
         placeholder="Compose your written response here..."
         className="mt-4 w-full rounded-lg border border-slate-300 p-4 text-sm leading-relaxed text-slate-900 focus:border-slate-900 focus:outline-none"
       />
@@ -102,7 +109,7 @@ export default function WritingEditor({
           className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
         >
           <Send className="h-4 w-4" />
-          {submitting ? 'Evaluating Writing...' : 'Submit Answer'}
+          {submitting ? 'Submitting Response...' : 'Submit Answer'}
         </button>
       </div>
     </form>

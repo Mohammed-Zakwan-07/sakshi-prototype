@@ -250,6 +250,7 @@ class CodeExecutionResult(BaseModel):
     execution_status: Literal[
         "passed",
         "failed",
+        "executed",
         "error",
         "timeout",
         "sandbox_unavailable",
@@ -331,6 +332,67 @@ class StructuredAnswerSubmission(BaseModel):
     diagram_interpretation: Optional[DiagramInterpretation] = None
     diagram_submitted: bool = False
     written_text: Optional[str] = None
+    webcam_active: Optional[bool] = None
+
+
+class LoginRequest(BaseModel):
+    identifier: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+
+
+class CandidateProfileInfo(BaseModel):
+    candidate_id: str
+    email: str
+    candidate_name: str
+    job_title: str
+
+
+class AuthResponse(BaseModel):
+    token: str
+    candidate: CandidateProfileInfo
+
+
+class CandidateDashboardResponse(BaseModel):
+    candidate: CandidateProfileInfo
+    session_id: Optional[str] = None
+    interview_status: Literal["Not Started", "In Progress", "Completed"]
+    completed_count: int = 0
+    total_questions: int = 0
+    instructions: List[str] = []
+
+
+class DraftSaveRequest(BaseModel):
+    code: Optional[str] = None
+    written_text: Optional[str] = None
+    transcript: Optional[str] = None
+    audio_duration_seconds: Optional[float] = None
+
+
+class TimeoutSubmissionRequest(BaseModel):
+    code: Optional[str] = None
+    written_text: Optional[str] = None
+    transcript: Optional[str] = None
+    audio_duration_seconds: Optional[float] = None
+    diagram_submitted: bool = False
+
+
+class MonitoringEvent(BaseModel):
+    event_id: Optional[str] = None
+    event_type: Literal["tab_hidden", "window_blur", "returned", "page_hide"]
+    timestamp_iso: str
+    duration_away_seconds: Optional[float] = None
+    question_id: Optional[str] = None
+
+
+class MonitoringIngestRequest(BaseModel):
+    events: List[MonitoringEvent] = []
+
+
+class MonitoringSummary(BaseModel):
+    total_departures: int = 0
+    total_away_seconds: float = 0.0
+    events: List[MonitoringEvent] = []
+    updated_at: Optional[str] = None
 
 
 class WebcamConsentRequest(BaseModel):
@@ -377,6 +439,8 @@ class CategoryReportSection(BaseModel):
 
 
 class StructuredFinalReport(BaseModel):
+    candidate_name: str = ""
+    job_title: str = ""
     overall_score: Optional[int] = Field(default=None, ge=0, le=100)
     decision_support_status: str = "Human Review Required — Decision Support Only"
     is_complete: bool = False
@@ -387,6 +451,10 @@ class StructuredFinalReport(BaseModel):
     strengths: List[str] = []
     areas_for_improvement: List[str] = []
     summary: str = ""
+    resume_job_suitability: Optional[Dict[str, Any]] = None
+    question_timings: List[Dict[str, Any]] = []
+    late_or_timed_out_count: int = 0
+    monitoring_summary: Optional[Dict[str, Any]] = None
     evidence_and_uncertainty_notes: List[str] = []
     webcam_observations_excluded_from_scoring: bool = True
     webcam_observations: Optional[WebcamObservationSummary] = None

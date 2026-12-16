@@ -1,36 +1,42 @@
 import { useEffect, useState } from 'react'
 import Editor from '@monaco-editor/react'
-import { Play, Send, AlertTriangle, CheckCircle2, XCircle, Terminal } from 'lucide-react'
+import { Play, Send, AlertTriangle, Terminal } from 'lucide-react'
 import { api, extractApiError } from '../../api/client'
 
 export default function CodeEditor({
   sessionId,
   question,
+  initialDraft,
+  onDraftChange,
   sandboxEnabled,
   submitting,
   onSubmit,
 }) {
-  const [code, setCode] = useState(
+  const defaultStarter =
     question.starter_code ||
-      `def ${question.function_name || 'solution'}():\n    # Write your Python solution here\n    pass\n`
-  )
+    `def ${question.function_name || 'solution'}():\n    # Write your Python solution here\n    pass\n`
+
+  const [code, setCode] = useState(initialDraft?.code ?? defaultStarter)
   const [running, setRunning] = useState(false)
   const [execResult, setExecResult] = useState(null)
   const [runError, setRunError] = useState(null)
   const [monacoFailed, setMonacoFailed] = useState(false)
 
   useEffect(() => {
-    setCode(
-      question.starter_code ||
-        `def ${question.function_name || 'solution'}():\n    # Write your Python solution here\n    pass\n`
-    )
+    setCode(initialDraft?.code ?? defaultStarter)
     setExecResult(null)
     setRunError(null)
   }, [question.question_id])
 
+  const handleCodeChange = (val) => {
+    const next = val ?? ''
+    setCode(next)
+    onDraftChange?.({ code: next })
+  }
+
   const handleRunCode = async () => {
     if (!code.trim()) {
-      setRunError('Please enter Python code before running tests.')
+      setRunError('Please enter Python code before running.')
       return
     }
     setRunning(true)
@@ -72,7 +78,7 @@ export default function CodeEditor({
         <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            <strong>Isolated Code Sandbox Disabled:</strong> Live code execution is disabled until an isolated sandbox service (<code>CODE_SANDBOX_MODE</code> / <code>CODE_SANDBOX_URL</code>) is configured. You can still write and submit your Python solution for static quality review.
+            <strong>Code Execution Unavailable:</strong> Live code execution is currently disabled in this environment. You may write and submit your Python solution directly.
           </div>
         </div>
       )}
@@ -88,15 +94,13 @@ export default function CodeEditor({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setMonacoFailed((v) => !v)}
-              className="text-[11px] text-slate-500 hover:text-slate-800"
-            >
-              {monacoFailed ? 'Use Monaco Editor' : 'Use Plain Editor'}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setMonacoFailed((v) => !v)}
+            className="text-[11px] text-slate-500 hover:text-slate-800"
+          >
+            {monacoFailed ? 'Use Monaco Editor' : 'Use Plain Editor'}
+          </button>
         </div>
 
         {!monacoFailed ? (
@@ -106,7 +110,7 @@ export default function CodeEditor({
               defaultLanguage="python"
               theme="vs-dark"
               value={code}
-              onChange={(val) => setCode(val ?? '')}
+              onChange={handleCodeChange}
               loading={
                 <div className="flex h-full items-center justify-center text-xs text-slate-400">
                   Loading Python code editor...
@@ -126,7 +130,7 @@ export default function CodeEditor({
           <textarea
             rows={14}
             value={code}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={(e) => handleCodeChange(e.target.value)}
             spellCheck={false}
             className="w-full bg-slate-950 p-4 font-mono text-xs text-slate-100 focus:outline-none"
           />
@@ -140,7 +144,7 @@ export default function CodeEditor({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5" />
-            {running ? 'Running Tests...' : 'Run Code'}
+            {running ? 'Running...' : 'Run Code'}
           </button>
 
           <button
@@ -149,7 +153,7 @@ export default function CodeEditor({
             className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
             <Send className="h-4 w-4" />
-            {submitting ? 'Evaluating Solution...' : 'Submit Solution'}
+            {submitting ? 'Submitting Solution...' : 'Submit Solution'}
           </button>
         </div>
       </div>
@@ -163,7 +167,7 @@ export default function CodeEditor({
       {visibleTestCases.length > 0 && (
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-            Sample Test Cases ({visibleTestCases.length})
+            Sample Examples ({visibleTestCases.length})
           </h3>
           <div className="mt-2.5 space-y-2">
             {visibleTestCases.map((tc, i) => (
@@ -172,7 +176,7 @@ export default function CodeEditor({
                 className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs"
               >
                 <div className="font-medium text-slate-800">
-                  {tc.description || `Case ${i + 1}`}
+                  {tc.description || `Example ${i + 1}`}
                 </div>
                 <div className="mt-1 font-mono text-[11px] text-slate-600">
                   Input: {tc.input || '""'} → Expected: {tc.expected_output}
@@ -187,21 +191,20 @@ export default function CodeEditor({
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Execution Output
+              Execution Status
             </h3>
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                execResult.execution_status === 'passed'
+                execResult.execution_status === 'executed' || execResult.execution_status === 'passed'
                   ? 'bg-emerald-100 text-emerald-800'
                   : execResult.execution_status === 'sandbox_unavailable'
                   ? 'bg-amber-100 text-amber-800'
                   : 'bg-red-100 text-red-800'
               }`}
             >
-              {execResult.execution_status}
-              {execResult.execution_enabled
-                ? ` (${execResult.passed_count}/${execResult.total_count} passed)`
-                : ''}
+              {execResult.execution_status === 'executed'
+                ? 'Execution Completed'
+                : execResult.execution_status}
             </span>
           </div>
 
@@ -215,41 +218,6 @@ export default function CodeEditor({
             <pre className="mt-2 overflow-x-auto rounded bg-slate-900 p-2.5 font-mono text-[11px] text-red-300">
               {execResult.stderr}
             </pre>
-          )}
-
-          {execResult.test_results?.length > 0 && (
-            <div className="mt-3 space-y-2">
-              {execResult.test_results.map((tr) => (
-                <div
-                  key={tr.test_index}
-                  className={`flex items-start justify-between gap-2 rounded-lg border p-2.5 text-xs ${
-                    tr.passed
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                      : 'border-red-200 bg-red-50 text-red-900'
-                  }`}
-                >
-                  <div className="flex items-start gap-2">
-                    {tr.passed ? (
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
-                    ) : (
-                      <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
-                    )}
-                    <div>
-                      <div className="font-medium">
-                        Test {tr.test_index}: {tr.description || (tr.passed ? 'Passed' : 'Failed')}
-                      </div>
-                      <div className="mt-0.5 font-mono text-[11px]">
-                        Expected: {tr.expected} | Actual: {tr.actual}
-                      </div>
-                      {tr.error && <div className="mt-0.5 text-red-700">{tr.error}</div>}
-                    </div>
-                  </div>
-                  {tr.runtime_ms != null && (
-                    <span className="text-[11px] opacity-75">{tr.runtime_ms} ms</span>
-                  )}
-                </div>
-              ))}
-            </div>
           )}
         </div>
       )}

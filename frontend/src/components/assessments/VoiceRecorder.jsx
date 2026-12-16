@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Mic, Square, RotateCcw, Send, AlertCircle, Volume2 } from 'lucide-react'
+import { Mic, Square, RotateCcw, Send, AlertCircle, Volume2, Camera } from 'lucide-react'
 import { api, extractApiError } from '../../api/client'
 
 function formatTimer(seconds) {
@@ -11,17 +11,19 @@ function formatTimer(seconds) {
 export default function VoiceRecorder({
   sessionId,
   question,
+  initialDraft,
+  onDraftChange,
+  cameraActive,
   submitting,
   onSubmit,
 }) {
   const [micPermission, setMicPermission] = useState('unknown')
   const [recording, setRecording] = useState(false)
-  const [elapsedSec, setElapsedSec] = useState(0)
+  const [elapsedSec, setElapsedSec] = useState(initialDraft?.audio_duration_seconds || 0)
   const [audioBlob, setAudioBlob] = useState(null)
   const [audioUrl, setAudioUrl] = useState(null)
   const [transcribing, setTranscribing] = useState(false)
-  const [transcript, setTranscript] = useState('')
-  const [speechMetrics, setSpeechMetrics] = useState(null)
+  const [transcript, setTranscript] = useState(initialDraft?.transcript || '')
   const [error, setError] = useState(null)
 
   const mediaRecorderRef = useRef(null)
@@ -46,7 +48,14 @@ export default function VoiceRecorder({
   }
 
   useEffect(() => {
-    resetRecording()
+    cleanupAudio()
+    setRecording(false)
+    setAudioBlob(null)
+    if (audioUrl) URL.revokeObjectURL(audioUrl)
+    setAudioUrl(null)
+    setTranscript(initialDraft?.transcript || '')
+    setElapsedSec(initialDraft?.audio_duration_seconds || 0)
+    setError(null)
     return () => {
       cleanupAudio()
     }
@@ -66,8 +75,8 @@ export default function VoiceRecorder({
     if (audioUrl) URL.revokeObjectURL(audioUrl)
     setAudioUrl(null)
     setTranscript('')
-    setSpeechMetrics(null)
     setError(null)
+    onDraftChange?.({ transcript: '', audio_duration_seconds: 0 })
   }
 
   const drawWaveform = (analyser) => {
@@ -102,6 +111,10 @@ export default function VoiceRecorder({
 
   const startRecording = async () => {
     setError(null)
+    if (!cameraActive) {
+      setError('Please enable your webcam in the monitoring panel before recording your HR response.')
+      return
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setMicPermission('unsupported')
       setError('Audio recording is not supported in this browser.')
@@ -111,6 +124,16 @@ export default function VoiceRecorder({
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       setMicPermission('granted')
       streamRef.current = stream
+      const audioTrack = stream.getAudioTracks()[0]
+      if (audioTrack) {
+        audioTrack.onended = () => {
+          setError('Microphone disconnected during recording. Please reconnect and record again.')
+          if (mediaRecorderRef.current?.state === 'recording') {
+            mediaRecorderRef.current.stop()
+          }
+          setRecording(false)
+        }
+      }
 
       const audioCtx = new (window.AudioContext || window.webkitAudioContext)()
       audioCtxRef.current = audioCtx
@@ -183,10 +206,14 @@ export default function VoiceRecorder({
         `/api/sessions/${sessionId}/questions/${question.question_id}/audio`,
         formData
       )
-      setTranscript(res.data.text || '')
-      setSpeechMetrics(res.data.speech_metrics || null)
-      if (!res.data.text?.trim()) {
-        setError('No speech was detected in the recording. Please re-record clearly.')
+      const txt = res.data.text || ''
+      setTranscript(txt)
+      onDraftChange?.({
+        transcript: txt,
+        audio_duration_seconds: res.data.duration_seconds ?? elapsedSec,
+      })
+      if (!txt.trim()) {
+        setError('No speech was detected in the recording. Silent recordings cannot be submitted—please record your spoken answer clearly.')
       }
     } catch (err) {
       setError(extractApiError(err))
@@ -195,10 +222,16 @@ export default function VoiceRecorder({
     }
   }
 
+  const hasSpokenWords = Boolean(transcript.trim() && /\w+/.test(transcript))
+
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (!transcript.trim()) {
-      setError('Please record and transcribe your spoken answer before submitting.')
+    if (!cameraActive) {
+      setError('Active webcam is mandatory to submit this HR & Behavioural response.')
+      return
+    }
+    if (!hasSpokenWords) {
+      setError('A valid spoken recording with detected speech is required before submitting.')
       return
     }
     await onSubmit({
@@ -206,8 +239,8 @@ export default function VoiceRecorder({
       assessment_type: 'hr_behavioral',
       input_type: 'voice',
       transcript: transcript.trim(),
-      speech_metrics: speechMetrics,
       audio_duration_seconds: elapsedSec,
+      webcam_active: true,
     })
   }
 
@@ -216,9 +249,9 @@ export default function VoiceRecorder({
       <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900">Voice Response Recorder</h3>
+            <h3 className="text-sm font-semibold text-slate-900">Mandatory Voice &amp; Camera Response</h3>
             <p className="text-xs text-slate-500">
-              Speak your answer aloud. Recorded audio is transcribed via Colab Faster-Whisper.
+              Keep your webcam active and speak your answer clearly into your microphone.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -235,6 +268,15 @@ export default function VoiceRecorder({
             )}
           </div>
         </div>
+
+        {!cameraActive && (
+          <div className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+            <Camera className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              Webcam is currently inactive. Enable your camera in the monitoring panel to record and submit this mandatory HR question.
+            </span>
+          </div>
+        )}
 
         {micPermission === 'denied' && (
           <div className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
@@ -259,11 +301,11 @@ export default function VoiceRecorder({
             <button
               type="button"
               onClick={startRecording}
-              disabled={transcribing || submitting}
+              disabled={transcribing || submitting || !cameraActive}
               className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
             >
               <Mic className="h-4 w-4" />
-              {audioBlob ? 'Record Again' : 'Start Recording'}
+              {audioBlob || transcript ? 'Record Again' : 'Start Recording'}
             </button>
           ) : (
             <button
@@ -276,7 +318,7 @@ export default function VoiceRecorder({
             </button>
           )}
 
-          {audioBlob && !recording && !transcript && (
+          {audioBlob && !recording && !hasSpokenWords && (
             <button
               type="button"
               onClick={() => transcribeRecording(audioBlob)}
@@ -287,7 +329,7 @@ export default function VoiceRecorder({
             </button>
           )}
 
-          {audioBlob && !recording && (
+          {(audioBlob || transcript) && !recording && (
             <button
               type="button"
               onClick={resetRecording}
@@ -304,7 +346,7 @@ export default function VoiceRecorder({
           <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
             <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-700">
               <Volume2 className="h-3.5 w-3.5" />
-              Playback Preview Before Submission
+              Playback Preview
             </div>
             <audio controls src={audioUrl} className="w-full" />
           </div>
@@ -312,7 +354,7 @@ export default function VoiceRecorder({
 
         {transcribing && (
           <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-            Transcribing speech via Google Colab Faster-Whisper...
+            Transcribing spoken response...
           </div>
         )}
 
@@ -323,57 +365,24 @@ export default function VoiceRecorder({
         )}
 
         {transcript && (
-          <div className="mt-4 space-y-3">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Transcribed Response (Read-Only)
-              </div>
-              <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
-                {transcript}
-              </p>
+          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3.5">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Transcribed Response (Read-Only)
             </div>
-
-            {speechMetrics && (
-              <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-xs">
-                <div className="font-semibold text-slate-800">Measured Speech Characteristics</div>
-                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  <div className="rounded bg-slate-50 p-2">
-                    <div className="text-slate-500">Speaking Rate</div>
-                    <div className="font-semibold text-slate-900">
-                      {speechMetrics.speaking_rate_wpm != null ? `${speechMetrics.speaking_rate_wpm} WPM` : 'N/A'}
-                    </div>
-                  </div>
-                  <div className="rounded bg-slate-50 p-2">
-                    <div className="text-slate-500">Pauses (&gt;0.5s)</div>
-                    <div className="font-semibold text-slate-900">
-                      {speechMetrics.pause_count} ({speechMetrics.total_pause_seconds}s)
-                    </div>
-                  </div>
-                  <div className="rounded bg-slate-50 p-2">
-                    <div className="text-slate-500">ASR Confidence</div>
-                    <div className="font-semibold capitalize text-slate-900">
-                      {speechMetrics.asr_confidence_label}
-                    </div>
-                  </div>
-                  <div className="rounded bg-slate-50 p-2">
-                    <div className="text-slate-500">Pronunciation</div>
-                    <div className="font-semibold text-slate-700">Unavailable</div>
-                  </div>
-                </div>
-                <p className="mt-2 text-[11px] text-slate-500">{speechMetrics.pronunciation_note}</p>
-              </div>
-            )}
+            <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
+              {transcript}
+            </p>
           </div>
         )}
 
         <div className="mt-5 flex justify-end">
           <button
             type="submit"
-            disabled={submitting || transcribing || recording || !transcript.trim()}
+            disabled={submitting || transcribing || recording || !hasSpokenWords || !cameraActive}
             className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
             <Send className="h-4 w-4" />
-            {submitting ? 'Evaluating Spoken Response...' : 'Submit Answer'}
+            {submitting ? 'Submitting Response...' : 'Submit Answer'}
           </button>
         </div>
       </div>

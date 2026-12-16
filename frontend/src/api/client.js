@@ -1,18 +1,67 @@
 import axios from "axios";
 
-// React communicates ONLY with the local FastAPI backend.
-// Never call Google Colab directly from the browser.
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
+
+const TOKEN_STORAGE_KEY = "sakshi_candidate_token";
+
+export function getAuthToken() {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setAuthToken(token) {
+  try {
+    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearAuthToken() {
+  setAuthToken("");
+}
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 180000,
 });
 
+api.interceptors.request.use((config) => {
+  const token = getAuthToken();
+  if (token) {
+    config.headers = config.headers || {};
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+let unauthorizedHandler = null;
+export function setUnauthorizedHandler(fn) {
+  unauthorizedHandler = fn;
+}
+
+api.interceptors.response.use(
+  (res) => res,
+  (err) => {
+    if (err?.response?.status === 401 && unauthorizedHandler) {
+      const url = err?.config?.url || "";
+      if (!url.includes("/api/auth/login")) {
+        clearAuthToken();
+        unauthorizedHandler();
+      }
+    }
+    return Promise.reject(err);
+  }
+);
+
 const SECTION_TITLES = {
   coding: "Coding Assessment",
-  hr_behavioral: "HR & Behavioral",
+  hr_behavioral: "HR & Behavioural",
   architecture: "System Architecture",
   written_expression: "Written Expression",
 };
@@ -45,7 +94,7 @@ export async function generatePlanSectionWise(sessionId, config, onProgress) {
   for (let idx = 0; idx < tasks.length; idx++) {
     const section = tasks[idx];
     const label = SECTION_TITLES[section] || section;
-    onProgress?.(`Generating ${label} (${idx + 1}/${tasks.length}) via Colab...`);
+    onProgress?.(`Preparing ${label} (${idx + 1}/${tasks.length})...`);
     const res = await api.post(`/api/sessions/${sessionId}/plan/question`, {
       assessment_type: section,
       difficulty,
@@ -58,7 +107,7 @@ export async function generatePlanSectionWise(sessionId, config, onProgress) {
     }
   }
 
-  onProgress?.("Saving structured assessment plan...");
+  onProgress?.("Finalising your assessment workspace...");
   const commitRes = await api.post(`/api/sessions/${sessionId}/plan/commit`, {
     config: {
       section_order: sectionOrder,
@@ -79,14 +128,10 @@ export function extractApiError(err) {
     return detail.map((d) => d.msg || JSON.stringify(d)).join("; ");
   }
   if (err?.code === "ECONNABORTED") {
-    return "Request timed out while waiting for backend or Colab inference. Please retry.";
+    return "The request timed out. Please retry.";
   }
   if (err?.code === "ERR_NETWORK") {
-    return (
-      "Cannot reach local FastAPI backend at " +
-      API_BASE_URL +
-      ". Make sure uvicorn is running."
-    );
+    return "Cannot reach the assessment server. Please check your connection and retry.";
   }
   return err?.message || "An unexpected error occurred.";
 }

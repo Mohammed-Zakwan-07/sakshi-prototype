@@ -1,0 +1,20 @@
+[
+  {
+    "candidate_id": "cand_001",
+    "email": "alex.rivera@sakshi.example",
+    "password_hash": "pbkdf2_sha256$120000$bcd953c5fb28af1e87e205dc761e7154$286f5eb7de3e9a53c2f8128a98a1d74ce2beabdee3610ecd59d221c4cd342e9d",
+    "candidate_name": "Alex Rivera",
+    "job_title": "Senior Full-Stack & Python Engineer",
+    "jd_text": "We are hiring a Senior Full-Stack & Python Engineer to design FastAPI microservices, distributed caching, SQLite/PostgreSQL data pipelines, React interfaces, and reliable unit-tested APIs.",
+    "resume_text": "Alex Rivera - 5 years building Python FastAPI backends, REST APIs, Redis caching, SQLite/PostgreSQL schemas, React + Tailwind CSS frontends, and Dockerized CI/CD pipelines."
+  },
+  {
+    "candidate_id": "cand_002",
+    "email": "priya.nair@sakshi.example",
+    "password_hash": "pbkdf2_sha256$120000$0867025b93c009fb3ae5851654aa171b$d366fe5a94f53c9d2ed5d5ac8084de0d7a94ebe97a291081a1f231cef3135efd",
+    "candidate_name": "Priya Nair",
+    "job_title": "Backend & Systems Architect",
+    "jd_text": "Seeking a Backend & Systems Architect experienced in event-driven systems, API gateways, compiler/query pipelines, fault tolerance, Python algorithmic optimization, and clear technical communication.",
+    "resume_text": "Priya Nair - 6 years architecting high-throughput Python/Go distributed systems, message queues, query planners, observability stacks, and leading cross-functional architecture reviews."
+  }
+]
