@@ -559,7 +559,7 @@ async def test_evaluate_coding_with_deterministic_sandbox_tests():
     exec_res = CodeExecutionResult(
         execution_enabled=True,
         execution_status="failed",
-        sandbox_mode="docker",
+        sandbox_mode="http",
         passed_count=1,
         total_count=2,
     )
@@ -988,25 +988,12 @@ def test_section_wise_plan_generation_and_audio_format_validation(client, monkey
 
 
 @pytest.mark.anyio
-async def test_docker_sandbox_handles_windows_daemon_unavailable(monkeypatch):
-    """Verify Docker sandbox reports sandbox_unavailable cleanly when Docker daemon is stopped."""
-    import subprocess
+async def test_unsupported_sandbox_mode_reports_unavailable():
+    """Verify unsupported sandbox modes report sandbox_unavailable cleanly."""
     from config import Settings
     from services.code_sandbox import CodeSandboxService
 
-    monkeypatch.setattr("services.code_sandbox.shutil.which", lambda _: "docker")
-
-    def fake_run(*args, **kwargs):
-        return subprocess.CompletedProcess(
-            args=args[0],
-            returncode=1,
-            stdout="",
-            stderr="failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine",
-        )
-
-    monkeypatch.setattr("services.code_sandbox.subprocess.run", fake_run)
-
-    sandbox = CodeSandboxService(Settings(code_sandbox_mode="docker"))
+    sandbox = CodeSandboxService(Settings(code_sandbox_mode="unsupported"))
     q = AssessmentQuestion(
         question_id="q_001",
         assessment_type="coding",
@@ -1019,7 +1006,7 @@ async def test_docker_sandbox_handles_windows_daemon_unavailable(monkeypatch):
     res = await sandbox.execute_python("def add(a, b):\n    return a + b", q)
     assert res.execution_enabled is False
     assert res.execution_status == "sandbox_unavailable"
-    assert "Docker daemon is not running" in (res.error_message or "")
+    assert "Unsupported CODE_SANDBOX_MODE" in (res.error_message or "")
 
 
 def test_candidate_auth_isolation_timers_monitoring_and_score_hiding(client, monkeypatch):
@@ -1332,7 +1319,7 @@ def test_candidate_auth_isolation_timers_monitoring_and_score_hiding(client, mon
     assert rep.status_code == 200
     rep_data = rep.json()
     assert rep_data["candidate_name"] == "Alex Rivera"
-    assert rep_data["job_title"] == "Senior Full-Stack & Python Engineer"
+    assert rep_data["job_title"] == "Junior Software Engineer (Python & Full-Stack Systems)"
     assert rep_data["late_or_timed_out_count"] == 1
     assert rep_data["monitoring_summary"]["total_departures"] == 1
     assert rep_data["webcam_observations"]["total_samples"] == 1

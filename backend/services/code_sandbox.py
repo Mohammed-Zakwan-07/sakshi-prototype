@@ -1,8 +1,4 @@
-import asyncio
 import json
-import shutil
-import subprocess
-import time
 from typing import List
 import httpx
 
@@ -183,7 +179,7 @@ class CodeSandboxService:
                 error_message=(
                     "Live code execution is disabled because no isolated sandbox is configured "
                     "(CODE_SANDBOX_MODE=disabled). Submit your code for static review, or configure "
-                    "an isolated HTTP/Docker sandbox in backend/.env."
+                    "an isolated HTTP sandbox in backend/.env."
                 ),
             )
 
@@ -259,89 +255,6 @@ class CodeSandboxService:
                     sandbox_mode="http",
                     total_count=len(question.test_cases),
                     error_message=f"Isolated sandbox service unreachable: {exc}",
-                )
-
-        if self.mode == "docker":
-            docker_bin = shutil.which("docker")
-            if not docker_bin:
-                return CodeExecutionResult(
-                    execution_enabled=False,
-                    execution_status="sandbox_unavailable",
-                    sandbox_mode="docker",
-                    total_count=len(question.test_cases),
-                    error_message="CODE_SANDBOX_MODE=docker is set, but Docker CLI is not installed.",
-                )
-            cmd = [
-                docker_bin,
-                "run",
-                "--rm",
-                "-i",
-                "--network=none",
-                f"--memory={self.memory_mb}m",
-                "--cpus=0.5",
-                "--pids-limit=32",
-                "--read-only",
-                "--tmpfs",
-                "/tmp:rw,noexec,nosuid,size=16m",
-                "--cap-drop=ALL",
-                "--security-opt=no-new-privileges",
-                "--user=65534:65534",
-                "python:3.12-slim",
-                "python",
-                "-I",
-                "-",
-            ]
-            t0 = time.perf_counter()
-            try:
-                proc = await asyncio.to_thread(
-                    subprocess.run,
-                    cmd,
-                    input=harness_script,
-                    text=True,
-                    capture_output=True,
-                    timeout=self.timeout_seconds + 2.0,
-                )
-                stderr_lower = (proc.stderr or "").lower()
-                if proc.returncode != 0 and any(
-                    marker in stderr_lower
-                    for marker in (
-                        "cannot connect to the docker",
-                        "failed to connect to the docker",
-                        "dockerdesktoplinuxengine",
-                        "is the docker daemon running",
-                    )
-                ):
-                    return CodeExecutionResult(
-                        execution_enabled=False,
-                        execution_status="sandbox_unavailable",
-                        sandbox_mode="docker",
-                        total_count=len(question.test_cases),
-                        error_message="  daemon is not running; start Docker Desktop to enable isolated Python execution.",
-                    )
-                if proc.returncode != 0 and "unable to find image" in stderr_lower:
-                    return CodeExecutionResult(
-                        execution_enabled=False,
-                        execution_status="sandbox_unavailable",
-                        sandbox_mode="docker",
-                        total_count=len(question.test_cases),
-                        error_message="Docker image 'python:3.12-slim' is not available locally. Run: docker pull python:3.12-slim",
-                    )
-                return _parse_harness_output(proc.stdout, proc.stderr, "docker", question)
-            except FileNotFoundError:
-                return CodeExecutionResult(
-                    execution_enabled=False,
-                    execution_status="sandbox_unavailable",
-                    sandbox_mode="docker",
-                    total_count=len(question.test_cases),
-                    error_message="Docker CLI executable not found; isolated sandbox unavailable.",
-                )
-            except subprocess.TimeoutExpired:
-                return CodeExecutionResult(
-                    execution_enabled=True,
-                    execution_status="timeout",
-                    sandbox_mode="docker",
-                    total_count=len(question.test_cases),
-                    error_message=f"Container execution timed out after {self.timeout_seconds}s (elapsed {time.perf_counter()-t0:.1f}s).",
                 )
 
         return CodeExecutionResult(

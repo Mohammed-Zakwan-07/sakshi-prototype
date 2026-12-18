@@ -1,5 +1,7 @@
 # AI Interview Platform
 
+> For full technical documentation, architecture details, API reference, and change log, see [PROJECT.md](PROJECT.md).
+
 Full-stack technical interview platform with a strict model-isolation boundary:
 
 ```text

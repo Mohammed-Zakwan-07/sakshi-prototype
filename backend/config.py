@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     default_difficulty: str = "medium"
 
     # Isolated code execution sandbox configuration (never run untrusted code in-process)
-    # Supported modes: "disabled", "http", "docker"
+    # Supported modes: "disabled", "http"
     code_sandbox_mode: str = "disabled"
     code_sandbox_url: str = ""
     code_sandbox_api_key: str = ""
